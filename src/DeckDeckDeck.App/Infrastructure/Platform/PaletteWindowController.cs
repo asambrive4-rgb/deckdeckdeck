@@ -22,12 +22,11 @@ public sealed class PaletteWindowController : IDisposable
 
     public void BringToFrontWithoutActivation()
     {
-        if (_windowHandle == IntPtr.Zero)
+        if (_windowHandle == IntPtr.Zero || !User32.IsWindowVisible(_windowHandle))
         {
             return;
         }
 
-        ShowWithoutActivation();
         User32.SetWindowPos(
             _windowHandle,
             Win32Constants.HwndTopmost,
@@ -37,8 +36,7 @@ public sealed class PaletteWindowController : IDisposable
             0,
             Win32Constants.SwpNomove
                 | Win32Constants.SwpNosize
-                | Win32Constants.SwpNoactivate
-                | Win32Constants.SwpShowwindow);
+                | Win32Constants.SwpNoactivate);
     }
 
     public void ReturnToNormalZOrderWithoutActivation()
@@ -48,6 +46,7 @@ public sealed class PaletteWindowController : IDisposable
             return;
         }
 
+        // SWP_SHOWWINDOW를 절대 포함하지 않아 숨겨진 창이 Win32 레벨에서 검은 유령 창으로 다시 뜨지 않게 합니다.
         User32.SetWindowPos(
             _windowHandle,
             Win32Constants.HwndNotopmost,
@@ -57,8 +56,7 @@ public sealed class PaletteWindowController : IDisposable
             0,
             Win32Constants.SwpNomove
                 | Win32Constants.SwpNosize
-                | Win32Constants.SwpNoactivate
-                | Win32Constants.SwpShowwindow);
+                | Win32Constants.SwpNoactivate);
     }
 
     public void ShowWithoutActivation()
@@ -73,7 +71,7 @@ public sealed class PaletteWindowController : IDisposable
 
     public void SendToBottomWithoutActivation()
     {
-        if (_windowHandle == IntPtr.Zero)
+        if (_windowHandle == IntPtr.Zero || !User32.IsWindowVisible(_windowHandle))
         {
             return;
         }
@@ -87,30 +85,7 @@ public sealed class PaletteWindowController : IDisposable
             0,
             Win32Constants.SwpNomove
                 | Win32Constants.SwpNosize
-                | Win32Constants.SwpNoactivate
-                | Win32Constants.SwpShowwindow);
-    }
-
-    /// <summary>
-    /// 창을 숨긴 뒤 창이 있던 화면 영역을 강제로 다시 그리게 해서 검은 잔상이 남지 않게 합니다.
-    /// </summary>
-    public void HideAndRepaintBehind(Action hide)
-    {
-        if (_windowHandle == IntPtr.Zero || !User32.GetWindowRect(_windowHandle, out var bounds))
-        {
-            hide();
-            return;
-        }
-
-        hide();
-        User32.RedrawWindow(
-            IntPtr.Zero,
-            ref bounds,
-            IntPtr.Zero,
-            Win32Constants.RdwInvalidate
-                | Win32Constants.RdwErase
-                | Win32Constants.RdwAllchildren
-                | Win32Constants.RdwUpdatenow);
+                | Win32Constants.SwpNoactivate);
     }
 
     public void Dispose()

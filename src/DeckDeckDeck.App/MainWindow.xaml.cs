@@ -26,8 +26,8 @@ public partial class MainWindow : Window
     private IntPtr _windowHandle;
     private IntPtr _lastPasteTargetWindowHandle;
     private bool _allowClose;
-    private bool _isHidingToTrayFromClose;
     private bool _hasAppliedWindowPlacement;
+    private DispatcherOperation? _pendingZOrderResetOperation;
     private readonly AppIconProvider _iconProvider;
     private readonly StartupTimingLog? _startupTiming;
 
@@ -214,6 +214,7 @@ public partial class MainWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        CancelPendingZOrderReset();
         SaveWindowPlacement();
         if (DataContext is MainViewModel viewModel)
         {
@@ -239,28 +240,19 @@ public partial class MainWindow : Window
         }
 
         e.Cancel = true;
-        _isHidingToTrayFromClose = true;
-        try
-        {
-            SaveWindowPlacement();
-            WindowState = WindowState.Minimized;
-            Hide();
-        }
-        finally
-        {
-            _isHidingToTrayFromClose = false;
-        }
+        SaveWindowPlacement();
+        HideWindowToTray();
     }
 
     private void OnStateChanged(object? sender, EventArgs e)
     {
-        if (WindowState != WindowState.Minimized || _isHidingToTrayFromClose)
+        if (WindowState != WindowState.Minimized)
         {
             return;
         }
 
         SaveWindowPlacement();
-        Hide();
+        HideWindowToTray();
     }
 
     private void OnActivated(object? sender, EventArgs e)
@@ -366,7 +358,8 @@ public partial class MainWindow : Window
         }
 
         EndPasteSelection();
-        WindowState = WindowState.Minimized;
+        SaveWindowPlacement();
+        HideWindowToTray();
     }
 
     private void SelectCapturedSlot(SlotKey slotKey)
@@ -400,11 +393,27 @@ public partial class MainWindow : Window
     {
         EndPasteSelection();
         SaveWindowPlacement();
-        _paletteWindowController.HideAndRepaintBehind(Hide);
+        HideWindowToTray();
     }
 
-    private void ShowPastePalette()
+    private void HideWindowToTray()
     {
+        CancelPendingZOrderReset();
+        _paletteWindowController.ReturnToNormalZOrderWithoutActivation();
+        Hide();
+    }
+
+    private void CancelPendingZOrderReset()
+    {
+        var pending = _pendingZOrderResetOperation;
+        _pendingZOrderResetOperation = null;
+        pending?.Abort();
+    }
+
+    internal void ShowPastePalette()
+    {
+        CancelPendingZOrderReset();
+
         var settings = DataContext is MainViewModel viewModel
             ? viewModel.LoadSettings()
             : new AppSettings();
@@ -412,10 +421,9 @@ public partial class MainWindow : Window
         if (!IsVisible)
         {
             ApplyWindowPlacement(_lastPasteTargetWindowHandle, settings);
-            Show();
+            ShowWithoutActivating();
         }
-
-        if (WindowState == WindowState.Minimized)
+        else if (WindowState == WindowState.Minimized)
         {
             _paletteWindowController.ShowWithoutActivation();
         }
@@ -426,14 +434,42 @@ public partial class MainWindow : Window
         ApplyPastePalettePresentation(presentation);
     }
 
+    private void ShowWithoutActivating()
+    {
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        var previousShowActivated = ShowActivated;
+        ShowActivated = false;
+        try
+        {
+            Show();
+        }
+        finally
+        {
+            ShowActivated = previousShowActivated;
+        }
+    }
+
     private void ApplyPastePalettePresentation(PreparePastePalettePresentationResult presentation)
     {
         switch (presentation.ZOrderMode)
         {
             case PastePaletteZOrderMode.BringToFrontTemporarily:
                 _paletteWindowController.BringToFrontWithoutActivation();
-                Dispatcher.BeginInvoke(
-                    () => _paletteWindowController.ReturnToNormalZOrderWithoutActivation(),
+                _pendingZOrderResetOperation = Dispatcher.BeginInvoke(
+                    () =>
+                    {
+                        _pendingZOrderResetOperation = null;
+                        if (!IsVisible || WindowState == WindowState.Minimized)
+                        {
+                            return;
+                        }
+
+                        _paletteWindowController.ReturnToNormalZOrderWithoutActivation();
+                    },
                     DispatcherPriority.ApplicationIdle);
                 break;
             case PastePaletteZOrderMode.SendToBottom:
@@ -444,17 +480,24 @@ public partial class MainWindow : Window
 
     private void BringWindowToFrontForEdit()
     {
+        CancelPendingZOrderReset();
+
         if (!IsVisible)
         {
             ApplyWindowPlacement(IntPtr.Zero);
+            if (WindowState == WindowState.Minimized)
+            {
+                WindowState = WindowState.Normal;
+            }
+
             Show();
         }
-
-        if (WindowState == WindowState.Minimized)
+        else if (WindowState == WindowState.Minimized)
         {
             WindowState = WindowState.Normal;
         }
 
+        _paletteWindowController.ReturnToNormalZOrderWithoutActivation();
         Activate();
         Focus();
     }

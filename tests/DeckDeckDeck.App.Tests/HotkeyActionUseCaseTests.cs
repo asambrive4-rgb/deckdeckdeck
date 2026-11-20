@@ -1,6 +1,7 @@
 // 역할: 단축키 동작의 조회·등록 유스케이스와 단축키 편집 화면 모델의 6개 실행 타입 전환을 검증하는 단위 테스트 모음입니다.
 using DeckDeckDeck.App.Domain;
 using DeckDeckDeck.App.Infrastructure.Gateways;
+using DeckDeckDeck.App.Infrastructure.Platform;
 using DeckDeckDeck.App.Models;
 using DeckDeckDeck.App.Native;
 using DeckDeckDeck.App.UseCases;
