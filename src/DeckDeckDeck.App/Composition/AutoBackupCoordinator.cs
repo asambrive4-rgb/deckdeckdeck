@@ -68,6 +68,7 @@ public sealed class AutoBackupCoordinator : IAutoBackupCoordinator, IDisposable
         }
 
         CancellationTokenSource request;
+        CancellationTokenSource? previousRequest;
 
         lock (_syncRoot)
         {
@@ -76,22 +77,46 @@ public sealed class AutoBackupCoordinator : IAutoBackupCoordinator, IDisposable
                 return;
             }
 
-            _pendingRequest?.Cancel();
+            previousRequest = _pendingRequest;
             request = new CancellationTokenSource();
             _pendingRequest = request;
         }
 
+        SafeCancel(previousRequest);
         _ = RunDelayedBackupAsync(request);
     }
 
     public void Dispose()
     {
+        CancellationTokenSource? pending;
         lock (_syncRoot)
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             _disposed = true;
-            _pendingRequest?.Cancel();
-            _pendingRequest?.Dispose();
+            pending = _pendingRequest;
             _pendingRequest = null;
+        }
+
+        SafeCancel(pending);
+    }
+
+    private static void SafeCancel(CancellationTokenSource? cts)
+    {
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 
@@ -132,6 +157,14 @@ public sealed class AutoBackupCoordinator : IAutoBackupCoordinator, IDisposable
         }
         finally
         {
+            lock (_syncRoot)
+            {
+                if (ReferenceEquals(_pendingRequest, request))
+                {
+                    _pendingRequest = null;
+                }
+            }
+
             if (hasExecutionLock)
             {
                 _backupExecutionLock.Release();

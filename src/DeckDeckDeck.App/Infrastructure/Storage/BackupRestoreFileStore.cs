@@ -25,9 +25,13 @@ internal sealed class BackupRestoreFileStore
         _loggingService = loggingService;
     }
 
+    private const string WalSuffix = "-wal";
+    private const string ShmSuffix = "-shm";
+
     public void ReplaceCurrentData(string extractedDirectory, string currentSnapshotDirectory)
     {
         Directory.CreateDirectory(currentSnapshotDirectory);
+        TryCheckpointWal(_fileStorageService.DatabasePath);
         SqliteConnection.ClearAllPools();
 
         try
@@ -48,7 +52,7 @@ internal sealed class BackupRestoreFileStore
 
     private void MoveCurrentDataToSnapshot(string currentSnapshotDirectory)
     {
-        MoveFileIfExists(
+        MoveDatabaseWithSidecars(
             _fileStorageService.DatabasePath,
             Path.Combine(currentSnapshotDirectory, BackupArchive.DatabaseEntryName));
         MoveDirectoryIfExists(
@@ -62,6 +66,8 @@ internal sealed class BackupRestoreFileStore
     private void RestoreExtractedData(string extractedDirectory)
     {
         Directory.CreateDirectory(_fileStorageService.AppDataPath);
+        // 잔존 WAL/SHM 파일이 복원된 새 DB에 합쳐져 손상되는 것을 방지한다.
+        DeleteDatabaseSidecars(_fileStorageService.DatabasePath);
         File.Copy(
             Path.Combine(extractedDirectory, BackupArchive.DatabaseEntryName),
             _fileStorageService.DatabasePath,
@@ -83,10 +89,11 @@ internal sealed class BackupRestoreFileStore
         {
             SqliteConnection.ClearAllPools();
             DeleteFileIfExists(_fileStorageService.DatabasePath);
+            DeleteDatabaseSidecars(_fileStorageService.DatabasePath);
             DeleteDirectoryIfExists(_fileStorageService.ImagesPath);
             DeleteDirectoryIfExists(_fileStorageService.IconCachePath);
 
-            MoveFileIfExists(
+            MoveDatabaseWithSidecars(
                 Path.Combine(currentSnapshotDirectory, BackupArchive.DatabaseEntryName),
                 _fileStorageService.DatabasePath);
             MoveDirectoryIfExists(
@@ -101,6 +108,47 @@ internal sealed class BackupRestoreFileStore
         {
             _loggingService?.Log("Restore rollback failed.", ex);
         }
+    }
+
+    private static void TryCheckpointWal(string databasePath)
+    {
+        if (!File.Exists(databasePath))
+        {
+            return;
+        }
+
+        try
+        {
+            var connectionString = new SqliteConnectionStringBuilder
+            {
+                DataSource = databasePath,
+                Mode = SqliteOpenMode.ReadWrite,
+                Pooling = false
+            }.ToString();
+
+            using var connection = new SqliteConnection(connectionString);
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+            command.ExecuteNonQuery();
+        }
+        catch
+        {
+            // Best-effort WAL checkpoint before file swap.
+        }
+    }
+
+    private static void MoveDatabaseWithSidecars(string sourceDatabasePath, string destinationDatabasePath)
+    {
+        MoveFileIfExists(sourceDatabasePath, destinationDatabasePath);
+        MoveFileIfExists(sourceDatabasePath + WalSuffix, destinationDatabasePath + WalSuffix);
+        MoveFileIfExists(sourceDatabasePath + ShmSuffix, destinationDatabasePath + ShmSuffix);
+    }
+
+    private static void DeleteDatabaseSidecars(string databasePath)
+    {
+        DeleteFileIfExists(databasePath + WalSuffix);
+        DeleteFileIfExists(databasePath + ShmSuffix);
     }
 
     private static void MoveFileIfExists(string sourcePath, string destinationPath)

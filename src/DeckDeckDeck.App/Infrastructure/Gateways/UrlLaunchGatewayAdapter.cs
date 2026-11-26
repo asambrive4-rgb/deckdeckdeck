@@ -26,12 +26,18 @@ public sealed class UrlLaunchGatewayAdapter : IUrlLaunchGateway
         }
 
         // LaunchUrl is intentionally limited to http/https web addresses.
-        _startProcess(new ProcessStartInfo
+        try
         {
-            FileName = normalizedUrl,
-            UseShellExecute = true
-        });
-
-        return true;
+            using var process = _startProcess(new ProcessStartInfo
+            {
+                FileName = normalizedUrl,
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return false;
+        }
     }
 }

@@ -63,7 +63,8 @@ internal sealed record AppComposition(
     IClipboardAdapter ClipboardAdapter,
     ISlotTimerUseCases SlotTimerUseCases,
     ISlotTimerCoordinator SlotTimerCoordinator,
-    IAndroidRemoteInstallGateway? AndroidRemoteInstallGateway = null)
+    IAndroidRemoteInstallGateway? AndroidRemoteInstallGateway = null,
+    IBluetoothDeviceControlGateway? BluetoothDeviceControlGateway = null)
 {
     public static AppComposition CreateDefault(StartupTimingLog? startupTiming = null)
     {
@@ -177,6 +178,7 @@ internal sealed record AppComposition(
         ISpotifyConnectionUseCase spotifyConnectionUseCase;
         DialogAdapter dialogAdapter;
         IAndroidRemoteInstallGateway androidRemoteInstallGateway;
+        IBluetoothDeviceControlGateway bluetoothDeviceControlGateway;
 
         // Secondary services timed separately for L1; still assembled before first home for a complete graph.
         using (startupTiming?.Measure("deferred composition"))
@@ -191,6 +193,7 @@ internal sealed record AppComposition(
                 urlLaunchGatewayAdapter);
             dialogAdapter = new DialogAdapter();
             androidRemoteInstallGateway = new AndroidRemoteInstallGateway(fileLogger);
+            bluetoothDeviceControlGateway = new WindowsBluetoothDeviceControlGateway(fileLogger);
             executeSnippetActionUseCase = CreateExecuteSnippetActionUseCase(
                 clipboardPasteGateway,
                 fileLaunchGatewayAdapter,
@@ -202,7 +205,7 @@ internal sealed record AppComposition(
                 dialogAdapter,
                 slotTimerCoordinator,
                 displayPowerGateway: new DisplayPowerGatewayAdapter(),
-                bluetoothDeviceControlGateway: new WindowsBluetoothDeviceControlGateway(fileLogger),
+                bluetoothDeviceControlGateway: bluetoothDeviceControlGateway,
                 androidRemoteInstallGateway: androidRemoteInstallGateway,
                 settingsRepository: settingsRepository,
                 snippetRepository: snippetRepository);
@@ -235,7 +238,8 @@ internal sealed record AppComposition(
             clipboardAdapter,
             slotTimerUseCases,
             slotTimerCoordinator,
-            androidRemoteInstallGateway);
+            androidRemoteInstallGateway,
+            bluetoothDeviceControlGateway);
     }
 
     public static AppComposition Create(
@@ -293,6 +297,8 @@ internal sealed record AppComposition(
             ?? new SlotTimerCoordinator(effectiveSlotTimerUseCases, PromptTimerDuration);
         var effectiveAndroidRemoteInstallGateway = androidRemoteInstallGateway
             ?? new AndroidRemoteInstallGateway(fileLogger);
+        var effectiveBluetoothDeviceControlGateway = bluetoothDeviceControlGateway
+            ?? new WindowsBluetoothDeviceControlGateway(fileLogger);
 
         return new AppComposition(
             categoryRepository,
@@ -326,7 +332,7 @@ internal sealed record AppComposition(
                 dialogAdapter,
                 effectiveSlotTimerCoordinator,
                 displayPowerGateway: displayPowerGateway ?? new DisplayPowerGatewayAdapter(),
-                bluetoothDeviceControlGateway: bluetoothDeviceControlGateway ?? new WindowsBluetoothDeviceControlGateway(fileLogger),
+                bluetoothDeviceControlGateway: effectiveBluetoothDeviceControlGateway,
                 androidRemoteInstallGateway: effectiveAndroidRemoteInstallGateway,
                 settingsRepository: settingsRepository,
                 snippetRepository: snippetRepository),
@@ -338,7 +344,8 @@ internal sealed record AppComposition(
             effectiveClipboardAdapter,
             effectiveSlotTimerUseCases,
             effectiveSlotTimerCoordinator,
-            effectiveAndroidRemoteInstallGateway);
+            effectiveAndroidRemoteInstallGateway,
+            effectiveBluetoothDeviceControlGateway);
     }
 
     public MainViewModelDependencies CreateMainViewModelDependencies(
@@ -429,9 +436,16 @@ internal sealed record AppComposition(
             SlotTimerCoordinator,
             AndroidRemoteInstallGateway);
 
+        var effectiveBluetoothGateway = bluetoothAudioStatusGateway ?? new WindowsBluetoothAudioStatusGateway(FileLogger);
+        if (effectiveBluetoothGateway is WindowsBluetoothAudioStatusGateway windowsStatusGateway
+            && BluetoothDeviceControlGateway is WindowsBluetoothDeviceControlGateway windowsControlGateway)
+        {
+            windowsStatusGateway.AttachControlGateway(windowsControlGateway);
+        }
+
         var effectiveBluetoothUseCase = bluetoothAudioStatusUseCase
             ?? new BluetoothAudioStatusUseCase(
-                bluetoothAudioStatusGateway ?? new WindowsBluetoothAudioStatusGateway(FileLogger),
+                effectiveBluetoothGateway,
                 SettingsRepository,
                 FileLogger);
 

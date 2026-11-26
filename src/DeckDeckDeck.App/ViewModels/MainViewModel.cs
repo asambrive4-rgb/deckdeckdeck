@@ -36,10 +36,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _isBluetoothMenuOpen;
     private string? _selectedBluetoothDeviceName;
     private CancellationTokenSource? _bluetoothStatusCancellation;
+    private CancellationTokenSource? _bluetoothDebounceCancellation;
     private long _bluetoothStatusRequestVersion;
-    private int _bluetoothStatusRefreshPosted;
     private bool _disposed;
     private readonly SynchronizationContext? _synchronizationContext = SynchronizationContext.Current;
+    internal TimeSpan BluetoothStatusDebounceDelay { get; set; } = TimeSpan.FromMilliseconds(180);
 
     public ObservableCollection<BluetoothDeviceItemViewModel> BluetoothDevices { get; } = new();
     public ICommand ToggleBluetoothMenuCommand { get; private set; } = null!;
@@ -199,6 +200,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         _disposed = true;
         _bluetoothAudioStatusUseCase.StatusInvalidated -= OnBluetoothStatusInvalidated;
+        var debounceCancellation = Interlocked.Exchange(ref _bluetoothDebounceCancellation, null);
+        debounceCancellation?.Cancel();
+        debounceCancellation?.Dispose();
         var cancellation = Interlocked.Exchange(ref _bluetoothStatusCancellation, null);
         cancellation?.Cancel();
         cancellation?.Dispose();
@@ -420,25 +424,77 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void OnBluetoothStatusInvalidated(object? sender, EventArgs e)
     {
-        if (_disposed || Interlocked.Exchange(ref _bluetoothStatusRefreshPosted, 1) == 1)
+        if (_disposed)
         {
             return;
         }
 
-        void RefreshOnOwnerContext()
+        var delay = BluetoothStatusDebounceDelay;
+        if (delay <= TimeSpan.Zero)
         {
-            Interlocked.Exchange(ref _bluetoothStatusRefreshPosted, 0);
-            _ = RefreshBluetoothAudioStatusAsync();
+            PostRefreshOnOwnerContext();
+            return;
+        }
+
+        var nextDebounce = new CancellationTokenSource();
+        var previous = Interlocked.Exchange(ref _bluetoothDebounceCancellation, nextDebounce);
+        try
+        {
+            previous?.Cancel();
+            previous?.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Previous debounce already finished.
+        }
+
+        _ = DebounceRefreshAsync(nextDebounce, delay);
+    }
+
+    private async Task DebounceRefreshAsync(CancellationTokenSource debounceCts, TimeSpan delay)
+    {
+        try
+        {
+            await Task.Delay(delay, debounceCts.Token);
+            if (_disposed || debounceCts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            PostRefreshOnOwnerContext();
+        }
+        catch (OperationCanceledException)
+        {
+            // Newer invalidation superseded this debounce window.
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _bluetoothDebounceCancellation, null, debounceCts);
+            debounceCts.Dispose();
+        }
+    }
+
+    private void PostRefreshOnOwnerContext()
+    {
+        if (_disposed)
+        {
+            return;
         }
 
         if (_synchronizationContext is null
             || ReferenceEquals(SynchronizationContext.Current, _synchronizationContext))
         {
-            RefreshOnOwnerContext();
+            _ = RefreshBluetoothAudioStatusAsync();
             return;
         }
 
-        _synchronizationContext.Post(_ => RefreshOnOwnerContext(), null);
+        _synchronizationContext.Post(_ =>
+        {
+            if (!_disposed)
+            {
+                _ = RefreshBluetoothAudioStatusAsync();
+            }
+        }, null);
     }
 
     internal void NotifyDirectHotkeysChanged() =>

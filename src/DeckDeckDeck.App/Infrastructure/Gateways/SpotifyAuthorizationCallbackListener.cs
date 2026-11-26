@@ -29,30 +29,60 @@ internal sealed record SpotifyAuthorizationCallbackResult(
 
 internal sealed class SpotifyAuthorizationCallbackListener : ISpotifyAuthorizationCallbackListener
 {
+    private static readonly TimeSpan DefaultCallbackTimeout = TimeSpan.FromMinutes(3);
+
     public async Task<SpotifyAuthorizationCallbackResult> WaitForCallbackAsync(
         Uri redirectUri,
         string expectedState,
         CancellationToken cancellationToken)
     {
         TcpListener? listener = null;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(DefaultCallbackTimeout);
+        var effectiveToken = timeoutCts.Token;
+
         try
         {
             listener = new TcpListener(IPAddress.Loopback, redirectUri.Port);
             listener.Start();
 
-            using var client = await listener.AcceptTcpClientAsync(cancellationToken);
-            using var stream = client.GetStream();
-            using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-            var requestLine = await reader.ReadLineAsync(cancellationToken);
+            // 브라우저의 빈 사전연결(preconnect)이나 /favicon.ico 요청을 무시하고 실제 콜백 경로를 수신한다.
+            while (true)
+            {
+                using var client = await listener.AcceptTcpClientAsync(effectiveToken);
+                using var stream = client.GetStream();
+                using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
 
-            var result = ParseRequestLine(redirectUri, requestLine, expectedState);
-            await WriteBrowserResponseAsync(stream, result.Succeeded, cancellationToken);
+                var requestLine = await reader.ReadLineAsync(effectiveToken);
+                if (string.IsNullOrWhiteSpace(requestLine))
+                {
+                    continue;
+                }
 
-            return result;
+                // 브라우저가 ERR_CONNECTION_RESET을 표시하지 않도록 요청 헤더 끝까지 소비한다.
+                await DrainHeadersAsync(reader, effectiveToken);
+
+                if (IsIgnoredAuxiliaryRequest(redirectUri, requestLine))
+                {
+                    await WriteNotFoundResponseAsync(stream, effectiveToken);
+                    TryShutdownSend(client);
+                    continue;
+                }
+
+                var result = ParseRequestLine(redirectUri, requestLine, expectedState);
+                await WriteBrowserResponseAsync(stream, result.Succeeded, effectiveToken);
+                TryShutdownSend(client);
+
+                return result;
+            }
         }
         catch (OperationCanceledException)
         {
-            return new SpotifyAuthorizationCallbackResult(false, ErrorMessage: "Spotify 연결이 취소되었습니다.");
+            return new SpotifyAuthorizationCallbackResult(
+                false,
+                ErrorMessage: cancellationToken.IsCancellationRequested
+                    ? "Spotify 연결이 취소되었습니다."
+                    : "Spotify 인증 대기 시간이 초과되었습니다. 다시 시도해 주세요.");
         }
         catch (SocketException)
         {
@@ -63,6 +93,54 @@ internal sealed class SpotifyAuthorizationCallbackListener : ISpotifyAuthorizati
         finally
         {
             listener?.Stop();
+        }
+    }
+
+    private static async Task DrainHeadersAsync(StreamReader reader, CancellationToken cancellationToken)
+    {
+        for (var i = 0; i < 64; i++)
+        {
+            var line = await reader.ReadLineAsync(cancellationToken);
+            if (string.IsNullOrEmpty(line))
+            {
+                break;
+            }
+        }
+    }
+
+    private static bool IsIgnoredAuxiliaryRequest(Uri redirectUri, string requestLine)
+    {
+        var parts = requestLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2 || !Uri.TryCreate(redirectUri, parts[1], out var requestUri))
+        {
+            return false;
+        }
+
+        if (requestUri.AbsolutePath.Equals("/favicon.ico", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var expectedPath = redirectUri.AbsolutePath.TrimEnd('/');
+        var actualPath = requestUri.AbsolutePath.TrimEnd('/');
+        return !string.Equals(expectedPath, actualPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task WriteNotFoundResponseAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        var response = Encoding.ASCII.GetBytes(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(response, cancellationToken);
+    }
+
+    private static void TryShutdownSend(TcpClient client)
+    {
+        try
+        {
+            client.Client.Shutdown(SocketShutdown.Send);
+        }
+        catch
+        {
         }
     }
 

@@ -36,7 +36,23 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
 
     public event EventHandler<DirectHotkeyPressedEventArgs>? DirectHotkeyPressed;
 
-    public bool IsSuspended { get; set; }
+    private volatile bool _isSuspended;
+
+    public bool IsSuspended
+    {
+        get => _isSuspended;
+        set
+        {
+            _isSuspended = value;
+            if (value)
+            {
+                lock (_syncRoot)
+                {
+                    _pressedGestures.Clear();
+                }
+            }
+        }
+    }
 
     public IReadOnlyList<string> Start()
     {
@@ -60,6 +76,22 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
         var errorCode = Marshal.GetLastWin32Error();
         _keyboardHookCallback = null;
         return [$"직접 실행 핫키 감지를 시작하지 못했습니다. (Win32 오류 {errorCode})"];
+    }
+
+    public void Stop()
+    {
+        lock (_syncRoot)
+        {
+            _pressedGestures.Clear();
+        }
+
+        if (_keyboardHookHandle != IntPtr.Zero)
+        {
+            User32.UnhookWindowsHookEx(_keyboardHookHandle);
+            _keyboardHookHandle = IntPtr.Zero;
+        }
+
+        _keyboardHookCallback = null;
     }
 
     public void Refresh(IReadOnlyList<DirectHotkeyRegistration> registrations)
@@ -120,6 +152,11 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
 
         var message = wParam.ToInt32();
         var keyboardInput = Marshal.PtrToStructure<User32.KeyboardLowLevelHookStruct>(lParam);
+        if ((keyboardInput.Flags & Win32Constants.LlkHfInjected) != 0)
+        {
+            return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+        }
+
         var virtualKey = keyboardInput.VirtualKeyCode;
 
         if (message is Win32Constants.WmKeyup or Win32Constants.WmSyskeyup)

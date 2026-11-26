@@ -262,5 +262,41 @@ public sealed class BluetoothAudioViewModelTests
         Assert.Equal("Galaxy Buds2 Pro", viewModel.SelectedBluetoothDeviceName);
         Assert.False(viewModel.IsAutoDeviceSelected);
     }
+
+    [Fact]
+    public async Task BurstOfStatusInvalidations_IsDebouncedIntoSingleRefresh()
+    {
+        var services = CreateServices();
+        var queryCount = 0;
+        var refreshCompleted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateway = new StubBluetoothAudioStatusGateway((_, _) =>
+        {
+            var count = Interlocked.Increment(ref queryCount);
+            if (count >= 2)
+            {
+                refreshCompleted.TrySetResult(true);
+            }
+
+            return Task.FromResult(new BluetoothAudioStatusSnapshot(true, "Buds3 Pro", 80, BluetoothDeviceCategory.Audio));
+        });
+
+        using var viewModel = CreateMainViewModel(services, bluetoothAudioStatusGateway: gateway);
+        viewModel.BluetoothStatusDebounceDelay = TimeSpan.FromMilliseconds(60);
+
+        // 초기 조회 1회 완료 대기
+        await Task.Delay(30);
+        var baselineCount = Volatile.Read(ref queryCount);
+
+        // 짧은 시간에 10회 연속 이벤트 발생
+        for (var i = 0; i < 10; i++)
+        {
+            gateway.Invalidate();
+        }
+
+        await refreshCompleted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await Task.Delay(120);
+
+        Assert.Equal(baselineCount + 1, Volatile.Read(ref queryCount));
+    }
 }
 

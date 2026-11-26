@@ -169,28 +169,22 @@ public class DialogAdapter : IDialogAdapter
 
     public virtual string? SelectLaunchFolder()
     {
-        using var dialog = new System.Windows.Forms.FolderBrowserDialog
+        var dialog = new OpenFolderDialog
         {
-            Description = "실행할 폴더 선택",
-            UseDescriptionForTitle = true
+            Title = "실행할 폴더 선택"
         };
 
-        return dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK
-            ? dialog.SelectedPath
-            : null;
+        return dialog.ShowDialog() == true ? dialog.FolderName : null;
     }
 
     public virtual string? SelectBackupFolder()
     {
-        using var dialog = new System.Windows.Forms.FolderBrowserDialog
+        var dialog = new OpenFolderDialog
         {
-            Description = "백업 폴더 선택",
-            UseDescriptionForTitle = true
+            Title = "백업 폴더 선택"
         };
 
-        return dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK
-            ? dialog.SelectedPath
-            : null;
+        return dialog.ShowDialog() == true ? dialog.FolderName : null;
     }
 
     public virtual string? SelectBackupZipFile()

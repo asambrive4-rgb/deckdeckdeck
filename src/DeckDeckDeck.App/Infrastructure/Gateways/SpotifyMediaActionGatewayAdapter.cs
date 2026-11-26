@@ -1,11 +1,11 @@
-// 역할: 스포티파이(Spotify) 웹 서비스를 통해 음악 재생, 정지, 다음 곡 넘기기 등의 원격 제어를 실행합니다.
-using DeckDeckDeck.App.Models;
-using DeckDeckDeck.App.UseCases.Ports;
+// 역할: 스포티파이(Spotify) 웹 서비스를 통해 음악 재생, 정지, 다음 곡 넘기기 등의 원격 제어를 실행하며 토큰 갱신 동시성을 보호합니다.
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using DeckDeckDeck.App.Models;
+using DeckDeckDeck.App.UseCases.Ports;
 
 namespace DeckDeckDeck.App.Infrastructure.Gateways;
 
@@ -14,11 +14,21 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
     private const string TokenEndpoint = "https://accounts.spotify.com/api/token";
     private const string PlayerEndpoint = "https://api.spotify.com/v1/me/player";
     private const string DevicesEndpoint = "https://api.spotify.com/v1/me/player/devices";
+
+    private static readonly HttpClient SharedHttpClient = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(15)
+    };
+
     private readonly HttpClient _httpClient;
     private readonly ISpotifyAppLaunchGateway _spotifyAppLaunchService;
     private readonly TimeSpan _devicePollingDelay;
     private readonly int _devicePollingAttempts;
     private readonly ISettingsRepository _settingsService;
+    private readonly SemaphoreSlim _tokenRefreshLock = new(1, 1);
 
     public SpotifyMediaActionGatewayAdapter(
         ISettingsRepository settingsService,
@@ -28,7 +38,7 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         int devicePollingAttempts = 10)
     {
         _settingsService = settingsService;
-        _httpClient = httpClient ?? new HttpClient();
+        _httpClient = httpClient ?? SharedHttpClient;
         _spotifyAppLaunchService = spotifyAppLaunchService ?? new SpotifyAppLaunchGatewayAdapter();
         _devicePollingDelay = devicePollingDelay ?? TimeSpan.FromMilliseconds(500);
         _devicePollingAttempts = devicePollingAttempts;
@@ -53,7 +63,7 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         var result = await ExecuteCommandAsync(command, tokenResult.AccessToken!, cancellationToken);
         if (result.StatusCode is HttpStatusCode.Unauthorized)
         {
-            var refreshed = await RefreshAccessTokenAsync(settings, cancellationToken);
+            var refreshed = await RefreshAccessTokenAsync(tokenResult.AccessToken!, forceRefresh: true, cancellationToken);
             if (!refreshed.Succeeded)
             {
                 return new SpotifyMediaActionGatewayResult(false, refreshed.ErrorMessage);
@@ -65,12 +75,10 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         return result.ToMediaActionResult();
     }
 
-    private static bool IsConnected(AppSettings settings)
-    {
-        return !string.IsNullOrWhiteSpace(settings.SpotifyClientId)
-            && !string.IsNullOrWhiteSpace(settings.SpotifyAccessToken)
-            && !string.IsNullOrWhiteSpace(settings.SpotifyRefreshToken);
-    }
+    private static bool IsConnected(AppSettings settings) =>
+        !string.IsNullOrWhiteSpace(settings.SpotifyClientId)
+        && !string.IsNullOrWhiteSpace(settings.SpotifyAccessToken)
+        && !string.IsNullOrWhiteSpace(settings.SpotifyRefreshToken);
 
     private async Task<SpotifyAccessTokenResult> GetValidAccessTokenAsync(
         AppSettings settings,
@@ -82,26 +90,46 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
             return SpotifyAccessTokenResult.Success(settings.SpotifyAccessToken);
         }
 
-        return await RefreshAccessTokenAsync(settings, cancellationToken);
+        return await RefreshAccessTokenAsync(settings.SpotifyAccessToken, forceRefresh: false, cancellationToken);
     }
 
     private async Task<SpotifyAccessTokenResult> RefreshAccessTokenAsync(
-        AppSettings settings,
+        string? previousAccessToken,
+        bool forceRefresh,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(settings.SpotifyRefreshToken)
-            || string.IsNullOrWhiteSpace(settings.SpotifyClientId))
-        {
-            return SpotifyAccessTokenResult.Failure("Spotify를 다시 연결해 주세요.");
-        }
-
+        await _tokenRefreshLock.WaitAsync(cancellationToken);
         try
         {
+            // 동시 핫키 실행 시 최신 설정을 다시 읽어 이미 다른 요청이 갱신한 토큰을 재사용한다.
+            var latestSettings = _settingsService.Load();
+            if (!forceRefresh
+                && latestSettings.SpotifyTokenExpiresAt is not null
+                && latestSettings.SpotifyTokenExpiresAt.Value > DateTimeOffset.UtcNow.AddMinutes(1)
+                && !string.IsNullOrWhiteSpace(latestSettings.SpotifyAccessToken))
+            {
+                return SpotifyAccessTokenResult.Success(latestSettings.SpotifyAccessToken);
+            }
+
+            if (forceRefresh
+                && !string.IsNullOrWhiteSpace(previousAccessToken)
+                && !string.IsNullOrWhiteSpace(latestSettings.SpotifyAccessToken)
+                && !string.Equals(latestSettings.SpotifyAccessToken, previousAccessToken, StringComparison.Ordinal))
+            {
+                return SpotifyAccessTokenResult.Success(latestSettings.SpotifyAccessToken);
+            }
+
+            if (string.IsNullOrWhiteSpace(latestSettings.SpotifyRefreshToken)
+                || string.IsNullOrWhiteSpace(latestSettings.SpotifyClientId))
+            {
+                return SpotifyAccessTokenResult.Failure("Spotify를 다시 연결해 주세요.");
+            }
+
             using var content = new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 ["grant_type"] = "refresh_token",
-                ["refresh_token"] = settings.SpotifyRefreshToken,
-                ["client_id"] = settings.SpotifyClientId
+                ["refresh_token"] = latestSettings.SpotifyRefreshToken,
+                ["client_id"] = latestSettings.SpotifyClientId
             });
             using var response = await _httpClient.PostAsync(TokenEndpoint, content, cancellationToken);
             if (!response.IsSuccessStatusCode)
@@ -122,19 +150,19 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
                 return SpotifyAccessTokenResult.Failure("Spotify 토큰 갱신 응답을 읽지 못했습니다.");
             }
 
-            settings.SpotifyAccessToken = accessToken;
+            latestSettings.SpotifyAccessToken = accessToken;
             if (document.RootElement.TryGetProperty("refresh_token", out var refreshTokenElement)
                 && !string.IsNullOrWhiteSpace(refreshTokenElement.GetString()))
             {
-                settings.SpotifyRefreshToken = refreshTokenElement.GetString()!;
+                latestSettings.SpotifyRefreshToken = refreshTokenElement.GetString()!;
             }
 
             var expiresIn = document.RootElement.TryGetProperty("expires_in", out var expiresInElement)
                 && expiresInElement.TryGetInt32(out var parsedExpiresIn)
                     ? parsedExpiresIn
                     : 3600;
-            settings.SpotifyTokenExpiresAt = DateTimeOffset.UtcNow.AddSeconds(expiresIn);
-            _settingsService.Save(settings);
+            latestSettings.SpotifyTokenExpiresAt = DateTimeOffset.UtcNow.AddSeconds(expiresIn);
+            _settingsService.Save(latestSettings);
 
             return SpotifyAccessTokenResult.Success(accessToken);
         }
@@ -149,6 +177,10 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         catch (TaskCanceledException)
         {
             return SpotifyAccessTokenResult.Failure("Spotify 요청 시간이 초과되었습니다.");
+        }
+        finally
+        {
+            _tokenRefreshLock.Release();
         }
     }
 
@@ -195,7 +227,6 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         }
 
         var path = playbackState.State!.IsPlaying ? "pause" : "play";
-
         return await SendCommandAsync(HttpMethod.Put, $"{PlayerEndpoint}/{path}", accessToken, cancellationToken);
     }
 
@@ -210,7 +241,6 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         }
 
         var nextState = !playbackState.State!.ShuffleState;
-
         return await SendCommandAsync(
             HttpMethod.Put,
             $"{PlayerEndpoint}/shuffle?state={nextState.ToString().ToLowerInvariant()}",
@@ -361,13 +391,11 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
             : SpotifyCommandHttpResult.Failure(GetFriendlyApiError(response.StatusCode), response.StatusCode);
     }
 
-    private static SpotifyDevice? SelectPreferredDevice(IReadOnlyList<SpotifyDevice> devices)
-    {
-        return devices
+    private static SpotifyDevice? SelectPreferredDevice(IReadOnlyList<SpotifyDevice> devices) =>
+        devices
             .Where(device => !device.IsRestricted)
             .OrderBy(GetDevicePriority)
             .FirstOrDefault();
-    }
 
     private static int GetDevicePriority(SpotifyDevice device)
     {
@@ -433,45 +461,31 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
     {
         var request = new HttpRequestMessage(method, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-
         return request;
     }
 
-    private static string GetFriendlyApiError(HttpStatusCode statusCode)
+    private static string GetFriendlyApiError(HttpStatusCode statusCode) => statusCode switch
     {
-        return statusCode switch
-        {
-            HttpStatusCode.Unauthorized => "Spotify 인증이 만료되었습니다. 다시 연결해 주세요.",
-            HttpStatusCode.Forbidden => "Spotify Premium 계정 또는 권한이 필요합니다.",
-            HttpStatusCode.NotFound => "활성 Spotify 재생 장치를 찾지 못했습니다.",
-            HttpStatusCode.TooManyRequests => "Spotify 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
-            _ => $"Spotify 명령을 실행하지 못했습니다. (HTTP {(int)statusCode})"
-        };
-    }
+        HttpStatusCode.Unauthorized => "Spotify 인증이 만료되었습니다. 다시 연결해 주세요.",
+        HttpStatusCode.Forbidden => "Spotify Premium 계정 또는 권한이 필요합니다.",
+        HttpStatusCode.NotFound => "활성 Spotify 재생 장치를 찾지 못했습니다.",
+        HttpStatusCode.TooManyRequests => "Spotify 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
+        _ => $"Spotify 명령을 실행하지 못했습니다. (HTTP {(int)statusCode})"
+    };
 
     private sealed record SpotifyAccessTokenResult(
         bool Succeeded,
         string? AccessToken = null,
         string? ErrorMessage = null)
     {
-        public static SpotifyAccessTokenResult Success(string accessToken)
-        {
-            return new SpotifyAccessTokenResult(true, accessToken);
-        }
+        public static SpotifyAccessTokenResult Success(string accessToken) => new(true, accessToken);
 
-        public static SpotifyAccessTokenResult Failure(string errorMessage)
-        {
-            return new SpotifyAccessTokenResult(false, ErrorMessage: errorMessage);
-        }
+        public static SpotifyAccessTokenResult Failure(string errorMessage) => new(false, ErrorMessage: errorMessage);
     }
 
     private sealed record SpotifyPlaybackState(bool IsPlaying, bool ShuffleState, string RepeatState);
 
-    private sealed record SpotifyDevice(
-        string Id,
-        string Type,
-        bool IsActive,
-        bool IsRestricted);
+    private sealed record SpotifyDevice(string Id, string Type, bool IsActive, bool IsRestricted);
 
     private sealed record SpotifyDevicesResult(
         bool Succeeded,
@@ -479,15 +493,11 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         string? ErrorMessage,
         HttpStatusCode? StatusCode)
     {
-        public static SpotifyDevicesResult Success(IReadOnlyList<SpotifyDevice> devices, HttpStatusCode statusCode)
-        {
-            return new SpotifyDevicesResult(true, devices, null, statusCode);
-        }
+        public static SpotifyDevicesResult Success(IReadOnlyList<SpotifyDevice> devices, HttpStatusCode statusCode) =>
+            new(true, devices, null, statusCode);
 
-        public static SpotifyDevicesResult Failure(string errorMessage, HttpStatusCode? statusCode = null)
-        {
-            return new SpotifyDevicesResult(false, [], errorMessage, statusCode);
-        }
+        public static SpotifyDevicesResult Failure(string errorMessage, HttpStatusCode? statusCode = null) =>
+            new(false, [], errorMessage, statusCode);
     }
 
     private sealed record SpotifyDeviceResult(
@@ -496,22 +506,16 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         string? ErrorMessage,
         HttpStatusCode? StatusCode)
     {
-        public static SpotifyDeviceResult Success(SpotifyDevice device, HttpStatusCode? statusCode)
-        {
-            return new SpotifyDeviceResult(true, device, null, statusCode);
-        }
+        public static SpotifyDeviceResult Success(SpotifyDevice device, HttpStatusCode? statusCode) =>
+            new(true, device, null, statusCode);
 
-        public static SpotifyDeviceResult Failure(string errorMessage, HttpStatusCode? statusCode = null)
-        {
-            return new SpotifyDeviceResult(false, null, errorMessage, statusCode);
-        }
+        public static SpotifyDeviceResult Failure(string errorMessage, HttpStatusCode? statusCode = null) =>
+            new(false, null, errorMessage, statusCode);
 
-        public SpotifyCommandHttpResult ToCommandResult()
-        {
-            return Succeeded
+        public SpotifyCommandHttpResult ToCommandResult() =>
+            Succeeded
                 ? SpotifyCommandHttpResult.Success(StatusCode ?? HttpStatusCode.OK)
                 : SpotifyCommandHttpResult.Failure(ErrorMessage ?? "Spotify 재생 장치를 찾지 못했습니다.", StatusCode);
-        }
     }
 
     private sealed record SpotifyPlaybackStateResult(
@@ -520,22 +524,16 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         string? ErrorMessage,
         HttpStatusCode? StatusCode)
     {
-        public static SpotifyPlaybackStateResult Success(SpotifyPlaybackState state, HttpStatusCode statusCode)
-        {
-            return new SpotifyPlaybackStateResult(true, state, null, statusCode);
-        }
+        public static SpotifyPlaybackStateResult Success(SpotifyPlaybackState state, HttpStatusCode statusCode) =>
+            new(true, state, null, statusCode);
 
-        public static SpotifyPlaybackStateResult Failure(string errorMessage, HttpStatusCode? statusCode = null)
-        {
-            return new SpotifyPlaybackStateResult(false, null, errorMessage, statusCode);
-        }
+        public static SpotifyPlaybackStateResult Failure(string errorMessage, HttpStatusCode? statusCode = null) =>
+            new(false, null, errorMessage, statusCode);
 
-        public SpotifyCommandHttpResult ToCommandResult()
-        {
-            return Succeeded
+        public SpotifyCommandHttpResult ToCommandResult() =>
+            Succeeded
                 ? SpotifyCommandHttpResult.Success(StatusCode ?? HttpStatusCode.OK)
                 : SpotifyCommandHttpResult.Failure(ErrorMessage ?? "Spotify 재생 상태를 읽지 못했습니다.", StatusCode);
-        }
     }
 
     private sealed record SpotifyCommandHttpResult(
@@ -543,22 +541,14 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         string? ErrorMessage,
         HttpStatusCode? StatusCode)
     {
-        public static SpotifyCommandHttpResult Success(HttpStatusCode statusCode)
-        {
-            return new SpotifyCommandHttpResult(true, null, statusCode);
-        }
+        public static SpotifyCommandHttpResult Success(HttpStatusCode statusCode) => new(true, null, statusCode);
 
-        public static SpotifyCommandHttpResult Failure(string errorMessage, HttpStatusCode? statusCode = null)
-        {
-            return new SpotifyCommandHttpResult(false, errorMessage, statusCode);
-        }
+        public static SpotifyCommandHttpResult Failure(string errorMessage, HttpStatusCode? statusCode = null) =>
+            new(false, errorMessage, statusCode);
 
-        public SpotifyMediaActionGatewayResult ToMediaActionResult()
-        {
-            return Succeeded
+        public SpotifyMediaActionGatewayResult ToMediaActionResult() =>
+            Succeeded
                 ? new SpotifyMediaActionGatewayResult(true)
                 : new SpotifyMediaActionGatewayResult(false, ErrorMessage);
-        }
     }
 }
-

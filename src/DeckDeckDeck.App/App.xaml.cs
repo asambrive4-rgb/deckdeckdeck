@@ -41,6 +41,14 @@ public partial class App : Application
         {
             logger.Log("TaskScheduler.UnobservedTaskException", args.Exception);
         };
+        SessionEnding += (_, _) =>
+        {
+            // Windows 종료/로그오프 시 트레이 숨김 가로채기로 인해 OS 종료가 지연·차단되지 않도록 허용한다.
+            if (MainWindow is MainWindow mainWindow)
+            {
+                mainWindow.AllowCloseForExit();
+            }
+        };
 
         logger.Log("App.OnStartup called.");
 

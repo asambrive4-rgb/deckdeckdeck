@@ -312,8 +312,11 @@ public partial class NumpadGridView : UserControl
         }
 
         var screen = GetMouseScreenPosition();
-        _ghostPopup.HorizontalOffset = screen.X + 14;
-        _ghostPopup.VerticalOffset = screen.Y + 14;
+        // 물리 픽셀 마우스 좌표를 현재 모니터 DPI 기준 WPF DIP 좌표로 변환해 고배율 어긋남을 방지한다.
+        var transform = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformFromDevice;
+        var dipPoint = transform.HasValue ? transform.Value.Transform(screen) : screen;
+        _ghostPopup.HorizontalOffset = dipPoint.X + 14;
+        _ghostPopup.VerticalOffset = dipPoint.Y + 14;
     }
 
     private static Point GetMouseScreenPosition()

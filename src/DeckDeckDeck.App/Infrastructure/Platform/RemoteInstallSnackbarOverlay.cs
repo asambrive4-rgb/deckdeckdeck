@@ -524,7 +524,7 @@ internal sealed class WpfRemoteInstallSnackbarNotifier : IRemoteInstallFeedbackN
             return;
         }
 
-        var workArea = SystemParameters.WorkArea;
+        var workArea = WindowPlacementResolver.GetActiveMonitorWorkArea(_window);
         var width = _window.ActualWidth;
         var height = _window.ActualHeight;
 

@@ -93,6 +93,42 @@ public sealed class WindowsBluetoothAudioStatusGatewayTests
         Assert.True(gatt.Disposed);
     }
 
+    [Fact]
+    public async Task GetCurrentAsync_SkipsSonyRfcommQueryWhileExternalControlIsInProgress()
+    {
+        var endpoint = new FakeEndpointMonitor();
+        var catalog = new FakeDeviceCatalog(Resolution(Device(null)));
+        var gatt = new FakeGattBatteryReader((int?)null);
+        var sony = new FakeSonyBatteryReader(88);
+        using var gateway = new WindowsBluetoothAudioStatusGateway(endpoint, catalog, gatt, sonyBatteryReader: sony);
+
+        var invalidations = 0;
+        gateway.StatusInvalidated += (_, _) => invalidations++;
+
+        gateway.OnExternalControlActivityChanged(inProgress: true);
+        var duringControl = await gateway.GetCurrentAsync();
+        Assert.Null(duringControl.BatteryPercent);
+        Assert.Equal(0, sony.ReadCount);
+
+        gateway.OnExternalControlActivityChanged(inProgress: false);
+        Assert.Equal(1, invalidations);
+
+        var afterControl = await gateway.GetCurrentAsync();
+        Assert.Equal(88, afterControl.BatteryPercent);
+        Assert.Equal(1, sony.ReadCount);
+    }
+
+    private sealed class FakeSonyBatteryReader(int? battery) : IWindowsSonyBatteryReader
+    {
+        public int ReadCount { get; private set; }
+
+        public Task<int?> ReadBatteryAsync(ulong bluetoothAddress, CancellationToken cancellationToken)
+        {
+            ReadCount++;
+            return Task.FromResult(battery);
+        }
+    }
+
     private static WindowsBluetoothDevice Device(int? battery, string? gattPath = null)
     {
         return new WindowsBluetoothDevice(

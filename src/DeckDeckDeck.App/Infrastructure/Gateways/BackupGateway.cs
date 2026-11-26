@@ -285,7 +285,7 @@ public sealed class BackupGateway : IBackupGateway
         var sourceBuilder = new SqliteConnectionStringBuilder
         {
             DataSource = _fileStorageService.DatabasePath,
-            Mode = SqliteOpenMode.ReadOnly,
+            Mode = SqliteOpenMode.ReadWrite,
             Pooling = false
         };
         var destinationBuilder = new SqliteConnectionStringBuilder
@@ -301,7 +301,6 @@ public sealed class BackupGateway : IBackupGateway
         sourceConnection.BackupDatabase(destinationConnection);
         destinationConnection.Close();
         sourceConnection.Close();
-        SqliteConnection.ClearAllPools();
 
         return snapshotPath;
     }

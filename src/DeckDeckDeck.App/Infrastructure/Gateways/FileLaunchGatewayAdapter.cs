@@ -34,12 +34,18 @@ public sealed class FileLaunchGatewayAdapter : IFileLaunchGateway
         }
 
         // LaunchFile is intentionally limited to file/folder/app paths, not shell commands or arguments.
-        _startProcess(new ProcessStartInfo
+        try
         {
-            FileName = expandedPath,
-            UseShellExecute = true
-        });
-
-        return true;
+            using var process = _startProcess(new ProcessStartInfo
+            {
+                FileName = expandedPath,
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return false;
+        }
     }
 }

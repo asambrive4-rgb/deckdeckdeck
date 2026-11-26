@@ -29,6 +29,16 @@ public static class Win32Constants
 
     public const int WhKeyboardLl = 13;
 
+    public const uint LlkHfInjected = 0x10;
+
+    public const int GwlExstyle = -20;
+
+    public const int WsExToolwindow = 0x00000080;
+
+    public const int WsExNoactivate = 0x08000000;
+
+    public const uint MonitorDefaultToNearest = 2;
+
     public const int SwShownoactivate = 4;
 
     public const uint RdwInvalidate = 0x0001;
@@ -57,13 +67,27 @@ public static class Win32Constants
 
     public const uint ModNoRepeat = 0x4000;
 
+    public const uint KeyeventfExtendedkey = 0x0001;
+
     public const uint KeyeventfKeyup = 0x0002;
 
     public const ushort VkControl = 0x11;
 
+    public const ushort VkLControl = 0xA2;
+
+    public const ushort VkRControl = 0xA3;
+
     public const ushort VkShift = 0x10;
 
+    public const ushort VkLShift = 0xA0;
+
+    public const ushort VkRShift = 0xA1;
+
     public const ushort VkMenu = 0x12;
+
+    public const ushort VkLMenu = 0xA4;
+
+    public const ushort VkRMenu = 0xA5;
 
     public const ushort VkLWin = 0x5B;
 

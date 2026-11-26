@@ -17,6 +17,8 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
     private bool _monitoring;
     private bool _powerEventsSubscribed;
     private bool _disposed;
+    private int _activeControlCount;
+    private Action? _detachControlActivity;
 
     public WindowsBluetoothAudioStatusGateway(IAppLogger? logger = null)
         : this(
@@ -69,6 +71,7 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
 
             try
             {
+                _deviceCatalog.StartGlobalMonitoring();
                 _endpointMonitor.StartMonitoring();
                 _monitoring = true;
             }
@@ -78,6 +81,44 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
                 throw;
             }
         }
+    }
+
+    internal void AttachControlGateway(WindowsBluetoothDeviceControlGateway controlGateway)
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _detachControlActivity?.Invoke();
+            controlGateway.ControlActivityChanged += OnExternalControlActivityChanged;
+            _detachControlActivity = () => controlGateway.ControlActivityChanged -= OnExternalControlActivityChanged;
+        }
+    }
+
+    internal void OnExternalControlActivityChanged(bool inProgress)
+    {
+        if (inProgress)
+        {
+            Interlocked.Increment(ref _activeControlCount);
+            return;
+        }
+
+        // 0 미만으로 내려가지 않도록 안전하게 감소 후 상단바를 즉시 갱신한다.
+        int current;
+        do
+        {
+            current = Volatile.Read(ref _activeControlCount);
+            if (current <= 0)
+            {
+                break;
+            }
+        }
+        while (Interlocked.CompareExchange(ref _activeControlCount, current - 1, current) != current);
+
+        StatusInvalidated?.Invoke(this, EventArgs.Empty);
     }
 
     public Task<BluetoothAudioStatusSnapshot> GetCurrentAsync(
@@ -92,9 +133,11 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
         cancellationToken.ThrowIfCancellationRequested();
 
         WindowsAudioEndpoint? endpoint = null;
+        IReadOnlyList<WindowsAudioEndpoint> activeEndpoints = [];
         try
         {
             endpoint = _endpointMonitor.GetDefaultRenderEndpoint();
+            activeEndpoints = _endpointMonitor.GetActiveRenderEndpoints();
         }
         catch (Exception ex)
         {
@@ -105,7 +148,7 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
         try
         {
             resolution = await Task.Run(
-                () => _deviceCatalog.ResolveBestConnectedDevice(endpoint, preferredDeviceName),
+                () => _deviceCatalog.ResolveBestConnectedDevice(endpoint, activeEndpoints, preferredDeviceName),
                 cancellationToken);
         }
         catch (OperationCanceledException)
@@ -177,7 +220,10 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
             _gattBatteryReader.StopMonitoring();
         }
 
-        if (batteryPercent is null && await TryReadSonyBatteryAsync(resolution, cancellationToken) is { } sonyBattery)
+        // 연결/해제 제어 진행 중에는 능동 RFCOMM 소켓 조회를 건너뛰어 재연결 충돌을 방지한다.
+        if (batteryPercent is null
+            && Volatile.Read(ref _activeControlCount) == 0
+            && await TryReadSonyBatteryAsync(resolution, cancellationToken) is { } sonyBattery)
         {
             batteryPercent = sonyBattery;
             source = "sony-mdr";
@@ -202,7 +248,20 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
         cancellationToken.ThrowIfCancellationRequested();
 
         return Task.Run(
-            () => _deviceCatalog.EnumerateAllPairedDevices(),
+            () =>
+            {
+                IReadOnlyList<WindowsAudioEndpoint> activeEndpoints = [];
+                try
+                {
+                    activeEndpoints = _endpointMonitor.GetActiveRenderEndpoints();
+                }
+                catch
+                {
+                    // Ignore endpoint enumeration failure and fall back to catalog defaults
+                }
+
+                return _deviceCatalog.EnumerateAllPairedDevices(activeEndpoints);
+            },
             cancellationToken);
     }
 
@@ -216,6 +275,8 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
             }
 
             _disposed = true;
+            _detachControlActivity?.Invoke();
+            _detachControlActivity = null;
             UnsubscribeEvents();
             _gattBatteryReader.Dispose();
             _deviceCatalog.Dispose();

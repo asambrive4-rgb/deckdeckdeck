@@ -350,7 +350,10 @@ internal sealed class InstalledAppPickerWindow : Window
             }
         };
 
-        Loaded += (_, _) =>
+        var isClosed = false;
+        Closed += (_, _) => isClosed = true;
+
+        Loaded += async (_, _) =>
         {
             Activate();
             _searchBox.Focus();
@@ -360,24 +363,31 @@ internal sealed class InstalledAppPickerWindow : Window
                 _allApps = preloadedApps;
                 _isLoading = false;
                 ApplyFilter(_searchBox.Text);
+                return;
             }
-            else
-            {
-                _isLoading = true;
-                _statusTextBlock.Text = "설치된 앱 목록을 불러오는 중...";
-                _statusTextBlock.Visibility = Visibility.Visible;
 
-                Task.Run(() => WindowsInstalledAppCatalog.GetInstalledApps())
-                    .ContinueWith(task =>
-                    {
-                        Dispatcher.Invoke(() =>
-                        {
-                            _isLoading = false;
-                            _allApps = task.IsCompletedSuccessfully ? task.Result : Array.Empty<InstalledAppEntry>();
-                            ApplyFilter(_searchBox.Text);
-                        });
-                    });
+            _isLoading = true;
+            _statusTextBlock.Text = "설치된 앱 목록을 불러오는 중...";
+            _statusTextBlock.Visibility = Visibility.Visible;
+
+            IReadOnlyList<InstalledAppEntry> loaded;
+            try
+            {
+                loaded = await Task.Run(() => WindowsInstalledAppCatalog.GetInstalledApps());
             }
+            catch
+            {
+                loaded = Array.Empty<InstalledAppEntry>();
+            }
+
+            if (isClosed)
+            {
+                return;
+            }
+
+            _isLoading = false;
+            _allApps = loaded;
+            ApplyFilter(_searchBox.Text);
         };
     }
 

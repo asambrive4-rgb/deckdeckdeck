@@ -192,12 +192,20 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
 
         var message = wParam.ToInt32();
         var keyboardInput = Marshal.PtrToStructure<User32.KeyboardLowLevelHookStruct>(lParam);
+        if ((keyboardInput.Flags & Win32Constants.LlkHfInjected) != 0)
+        {
+            return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+        }
+
         var virtualKey = keyboardInput.VirtualKeyCode;
 
         if (message is Win32Constants.WmKeyup or Win32Constants.WmSyskeyup)
         {
             _hookFallbackKeysDown.Remove(virtualKey);
-            if (virtualKey is Win32Constants.VkControl or Win32Constants.VkNumpad0)
+            if (virtualKey is Win32Constants.VkControl
+                or Win32Constants.VkLControl
+                or Win32Constants.VkRControl
+                or Win32Constants.VkNumpad0)
             {
                 CancelHomeLongPressTracking();
             }
@@ -266,14 +274,8 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
             _homeLongPressCancellation = cancellation;
         }
 
-        previousCancellation?.Cancel();
-        _ = Task.Factory
-            .StartNew(
-                () => TrackHomeLongPressAsync(cancellation, pressedEventCompleted),
-                CancellationToken.None,
-                TaskCreationOptions.LongRunning,
-                TaskScheduler.Default)
-            .Unwrap();
+        SafeCancel(previousCancellation);
+        _ = Task.Run(() => TrackHomeLongPressAsync(cancellation, pressedEventCompleted));
     }
 
     private void CancelHomeLongPressTracking()
@@ -287,7 +289,24 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
             _suppressHomeHotkeyUntilRelease = false;
         }
 
-        cancellation?.Cancel();
+        SafeCancel(cancellation);
+    }
+
+    private static void SafeCancel(CancellationTokenSource? cancellation)
+    {
+        if (cancellation is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cancellation.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Worker already finished and disposed its token source.
+        }
     }
 
     private async Task TrackHomeLongPressAsync(

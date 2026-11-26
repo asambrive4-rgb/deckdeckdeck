@@ -12,7 +12,19 @@ namespace DeckDeckDeck.App.Infrastructure.Platform;
 internal interface IBluetoothActionFeedbackNotifier
 {
     void NotifyStarting(BluetoothAudioActionKind action, string deviceDisplayName);
+
+    void NotifyVerifying(BluetoothAudioActionKind action, string deviceDisplayName)
+    {
+    }
+
     void NotifyCompleted(BluetoothAudioActionKind action, string deviceDisplayName, bool succeeded);
+
+    void NotifyCompleted(
+        BluetoothAudioActionKind action,
+        string deviceDisplayName,
+        bool succeeded,
+        string? detailMessage) =>
+        NotifyCompleted(action, deviceDisplayName, succeeded);
 }
 
 internal sealed class WpfBluetoothActionSnackbarNotifier : IBluetoothActionFeedbackNotifier
@@ -62,10 +74,10 @@ internal sealed class WpfBluetoothActionSnackbarNotifier : IBluetoothActionFeedb
                 var currentOp = ++_operationId;
                 _closeTimer?.Stop();
 
-                // Safety timeout: automatically hide after 10 seconds if operation hangs
+                // Safety timeout: automatically hide after 18 seconds if operation hangs
                 _closeTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher)
                 {
-                    Interval = TimeSpan.FromSeconds(10)
+                    Interval = TimeSpan.FromSeconds(18)
                 };
                 _closeTimer.Tick += (s, e) =>
                 {
@@ -95,7 +107,9 @@ internal sealed class WpfBluetoothActionSnackbarNotifier : IBluetoothActionFeedb
 
                 if (_subtitleText != null)
                 {
-                    _subtitleText.Text = "블루투스 오디오 서비스 전환 중";
+                    _subtitleText.Text = action == BluetoothAudioActionKind.Connect
+                        ? "블루투스 오디오 연결 요청 중"
+                        : "블루투스 오디오 연결 해제 요청 중";
                 }
 
                 UpdatePosition();
@@ -112,7 +126,85 @@ internal sealed class WpfBluetoothActionSnackbarNotifier : IBluetoothActionFeedb
         });
     }
 
-    public void NotifyCompleted(BluetoothAudioActionKind action, string deviceDisplayName, bool succeeded)
+    public void NotifyVerifying(BluetoothAudioActionKind action, string deviceDisplayName)
+    {
+        if (_dispatcher == null || _dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        _dispatcher.BeginInvoke(() =>
+        {
+            try
+            {
+                EnsureWindow();
+                if (_window == null)
+                {
+                    return;
+                }
+
+                var currentOp = ++_operationId;
+                _closeTimer?.Stop();
+
+                _closeTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher)
+                {
+                    Interval = TimeSpan.FromSeconds(18)
+                };
+                _closeTimer.Tick += (s, e) =>
+                {
+                    _closeTimer?.Stop();
+                    if (_operationId == currentOp)
+                    {
+                        _window?.Hide();
+                    }
+                };
+                _closeTimer.Start();
+
+                if (_badgeBorder != null)
+                {
+                    _badgeBorder.Background = SkyAccentBrush;
+                }
+
+                if (_badgeText != null)
+                {
+                    _badgeText.Text = "BT •••";
+                }
+
+                var actionText = action == BluetoothAudioActionKind.Connect ? "연결 확인 중..." : "해제 확인 중...";
+                if (_titleText != null)
+                {
+                    _titleText.Text = $"{deviceDisplayName} {actionText}";
+                }
+
+                if (_subtitleText != null)
+                {
+                    _subtitleText.Text = action == BluetoothAudioActionKind.Connect
+                        ? "실제 오디오 활성 상태를 확인하고 있습니다"
+                        : "실제 연결 해제 상태를 확인하고 있습니다";
+                }
+
+                UpdatePosition();
+
+                if (!_window.IsVisible)
+                {
+                    _window.Show();
+                }
+            }
+            catch
+            {
+                // Suppress UI exceptions during unexpected WPF teardown
+            }
+        });
+    }
+
+    public void NotifyCompleted(BluetoothAudioActionKind action, string deviceDisplayName, bool succeeded) =>
+        NotifyCompleted(action, deviceDisplayName, succeeded, detailMessage: null);
+
+    public void NotifyCompleted(
+        BluetoothAudioActionKind action,
+        string deviceDisplayName,
+        bool succeeded,
+        string? detailMessage)
     {
         if (_dispatcher == null || _dispatcher.HasShutdownStarted)
         {
@@ -152,9 +244,11 @@ internal sealed class WpfBluetoothActionSnackbarNotifier : IBluetoothActionFeedb
 
                     if (_subtitleText != null)
                     {
-                        _subtitleText.Text = action == BluetoothAudioActionKind.Connect
-                            ? "오디오 기기가 연결되었습니다"
-                            : "오디오 기기 연결이 해제되었습니다";
+                        _subtitleText.Text = !string.IsNullOrWhiteSpace(detailMessage)
+                            ? detailMessage
+                            : (action == BluetoothAudioActionKind.Connect
+                                ? "오디오 기기가 연결되었습니다"
+                                : "오디오 기기 연결이 해제되었습니다");
                     }
                 }
                 else
@@ -177,7 +271,9 @@ internal sealed class WpfBluetoothActionSnackbarNotifier : IBluetoothActionFeedb
 
                     if (_subtitleText != null)
                     {
-                        _subtitleText.Text = "기기 전원 및 페어링 상태를 확인해 주세요";
+                        _subtitleText.Text = !string.IsNullOrWhiteSpace(detailMessage)
+                            ? detailMessage
+                            : "기기 전원 및 페어링 상태를 확인해 주세요";
                     }
                 }
 
@@ -190,7 +286,7 @@ internal sealed class WpfBluetoothActionSnackbarNotifier : IBluetoothActionFeedb
 
                 _closeTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher)
                 {
-                    Interval = TimeSpan.FromMilliseconds(succeeded ? 1600 : 2600)
+                    Interval = TimeSpan.FromMilliseconds(succeeded ? 1800 : 3200)
                 };
                 _closeTimer.Tick += (s, e) =>
                 {
@@ -319,7 +415,7 @@ internal sealed class WpfBluetoothActionSnackbarNotifier : IBluetoothActionFeedb
             return;
         }
 
-        var workArea = SystemParameters.WorkArea;
+        var workArea = WindowPlacementResolver.GetActiveMonitorWorkArea(_window);
         var width = _window.ActualWidth;
         var height = _window.ActualHeight;
 

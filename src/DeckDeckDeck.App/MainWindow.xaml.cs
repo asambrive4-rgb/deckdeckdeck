@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private bool _allowClose;
     private bool _hasAppliedWindowPlacement;
     private DispatcherOperation? _pendingZOrderResetOperation;
+    private readonly List<string> _pendingHotkeyFailures = [];
     private readonly AppIconProvider _iconProvider;
     private readonly StartupTimingLog? _startupTiming;
 
@@ -76,6 +77,12 @@ public partial class MainWindow : Window
         }
 
         StartDirectHotkeys(viewModel);
+        if (_pendingHotkeyFailures.Count > 0)
+        {
+            viewModel.ReportHotkeyRegistrationFailure(_pendingHotkeyFailures.ToArray());
+            _pendingHotkeyFailures.Clear();
+        }
+
         var settings = viewModel.LoadSettings();
         if (WindowPlacementRules.HasUsableSavedWindowPlacement(settings))
         {
@@ -178,9 +185,16 @@ public partial class MainWindow : Window
             }
         }
 
-        if (failures.Count > 0 && DataContext is MainViewModel viewModel)
+        if (failures.Count > 0)
         {
-            viewModel.ReportHotkeyRegistrationFailure(failures);
+            if (DataContext is MainViewModel viewModel)
+            {
+                viewModel.ReportHotkeyRegistrationFailure(failures);
+            }
+            else
+            {
+                _pendingHotkeyFailures.AddRange(failures);
+            }
         }
     }
 
@@ -265,7 +279,9 @@ public partial class MainWindow : Window
 
     private void OnHotkeyPressed(object? sender, HotkeyPressedEventArgs e)
     {
-        RunOnUiThread(() => HandleHotkey(e.SlotKey));
+        // WH_KEYBOARD_LL 콜백에서 동기 실행되지 않도록 항상 비동기 포스팅하여 OS 훅 타임아웃을 방지한다.
+        var targetWindowHandle = _windowFocusAdapter.GetForegroundWindow();
+        PostToUiThread(() => HandleHotkey(e.SlotKey, targetWindowHandle));
     }
 
     internal void OnNumpadSlotCaptured(object? sender, HotkeyPressedEventArgs e)
@@ -310,8 +326,9 @@ public partial class MainWindow : Window
         {
             action();
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Debug.WriteLine($"[DeckDeckDeck] UI action failed: {ex}");
             if (DataContext is MainViewModel viewModel)
             {
                 viewModel.ReportBackgroundStatus("Hotkey handling failed.");
@@ -319,9 +336,11 @@ public partial class MainWindow : Window
         }
     }
 
-    private void HandleHotkey(SlotKey slotKey)
+    private void HandleHotkey(SlotKey slotKey, IntPtr targetWindowHandle)
     {
-        _lastPasteTargetWindowHandle = _windowFocusAdapter.GetForegroundWindow();
+        _lastPasteTargetWindowHandle = targetWindowHandle != IntPtr.Zero
+            ? targetWindowHandle
+            : _windowFocusAdapter.GetForegroundWindow();
         EnterPasteMode();
         ShowPastePalette();
 
@@ -398,6 +417,8 @@ public partial class MainWindow : Window
 
     private void HideWindowToTray()
     {
+        // 닫기(X)나 최소화 등 모든 트레이 숨김 경로에서 넘패드 전역 캡처 훅을 반드시 해제한다.
+        EndPasteSelection();
         CancelPendingZOrderReset();
         _paletteWindowController.ReturnToNormalZOrderWithoutActivation();
         Hide();

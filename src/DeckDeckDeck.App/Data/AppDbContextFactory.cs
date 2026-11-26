@@ -1,19 +1,60 @@
-// 역할: 데이터베이스에 안전하게 접속하고 관리할 수 있도록 데이터베이스 연결 객체를 생성합니다.
+// 역할: SQLite WAL·동시성 PRAGMA 인터셉터와 안전한 연결 문자열을 구성해 데이터베이스 연결 객체를 생성합니다.
+using System.Data.Common;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace DeckDeckDeck.App.Data;
 
 public sealed class AppDbContextFactory
 {
+    private static readonly SqlitePragmaConnectionInterceptor PragmaInterceptor = new();
+
     private readonly string _databasePath;
     private readonly DbContextOptions<AppDbContext> _options;
 
     public AppDbContextFactory(string databasePath)
     {
         _databasePath = databasePath;
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = _databasePath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Private
+        }.ToString();
+
         _options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseSqlite($"Data Source={_databasePath};Mode=ReadWriteCreate;Cache=Shared;")
+            .UseSqlite(connectionString)
+            .AddInterceptors(PragmaInterceptor)
             .Options;
+    }
+
+    private sealed class SqlitePragmaConnectionInterceptor : DbConnectionInterceptor
+    {
+        private const string PerConnectionPragmas =
+            "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;";
+
+        public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData)
+        {
+            ApplyPragmas(connection);
+        }
+
+        public override async Task ConnectionOpenedAsync(
+            DbConnection connection,
+            ConnectionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = PerConnectionPragmas;
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        private static void ApplyPragmas(DbConnection connection)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = PerConnectionPragmas;
+            command.ExecuteNonQuery();
+        }
     }
 
     public AppDbContext Create()

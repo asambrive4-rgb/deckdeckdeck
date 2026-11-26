@@ -939,10 +939,17 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
         using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         var stdOut = new StringBuilder();
         var stdErr = new StringBuilder();
+        var stdOutDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stdErrDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         process.OutputDataReceived += (_, e) =>
         {
-            if (e.Data is null) return;
+            if (e.Data is null)
+            {
+                stdOutDone.TrySetResult();
+                return;
+            }
+
             lock (stdOut)
             {
                 stdOut.AppendLine(e.Data);
@@ -952,7 +959,12 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
 
         process.ErrorDataReceived += (_, e) =>
         {
-            if (e.Data is null) return;
+            if (e.Data is null)
+            {
+                stdErrDone.TrySetResult();
+                return;
+            }
+
             lock (stdErr)
             {
                 stdErr.AppendLine(e.Data);
@@ -960,11 +972,16 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
             onOutputLine?.Invoke(e.Data);
         };
 
+        var commandTimeout = ResolveProcessTimeout(fileName, arguments);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(commandTimeout);
+        var effectiveToken = timeoutCts.Token;
+
         process.Start();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
 
-        using var registration = cancellationToken.Register(() =>
+        using var registration = effectiveToken.Register(() =>
         {
             try
             {
@@ -979,8 +996,50 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
             }
         });
 
-        await process.WaitForExitAsync(cancellationToken);
-        return new ProcessCaptureResult(process.ExitCode, stdOut.ToString(), stdErr.ToString());
+        try
+        {
+            await process.WaitForExitAsync(effectiveToken);
+            // WaitForExitAsync 이후 파이프에 남은 마지막 줄(예: adb install의 "Success")까지 안전하게 드레인한다.
+            await Task.WhenAll(stdOutDone.Task, stdErrDone.Task).WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None);
+        }
+        catch (TimeoutException)
+        {
+            // Pipe EOF drain exceeded safety bound; proceed with captured output.
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"명령 실행 시간이 초과되었습니다 ({(int)commandTimeout.TotalSeconds}초): {Path.GetFileName(fileName)}");
+        }
+
+        string capturedOut;
+        lock (stdOut)
+        {
+            capturedOut = stdOut.ToString();
+        }
+
+        string capturedErr;
+        lock (stdErr)
+        {
+            capturedErr = stdErr.ToString();
+        }
+
+        return new ProcessCaptureResult(process.ExitCode, capturedOut, capturedErr);
+    }
+
+    private static TimeSpan ResolveProcessTimeout(string fileName, IReadOnlyList<string> arguments)
+    {
+        var name = Path.GetFileName(fileName);
+        if (name.Contains("adb", StringComparison.OrdinalIgnoreCase))
+        {
+            if (arguments.Any(a => string.Equals(a, "install", StringComparison.OrdinalIgnoreCase)))
+            {
+                return TimeSpan.FromMinutes(3);
+            }
+
+            return TimeSpan.FromSeconds(20);
+        }
+
+        return TimeSpan.FromMinutes(10);
     }
 
     private static string? FindFirstExistingFile(params string[] paths) =>

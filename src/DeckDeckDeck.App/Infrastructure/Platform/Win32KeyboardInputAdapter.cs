@@ -1,12 +1,4 @@
-// 역할: 윈도우 시스템 API를 호출하여 키보드 키 입력을 가상으로 발생시킵니다.
-using DeckDeckDeck.App.Data;
-using DeckDeckDeck.App.Infrastructure.Gateways;
-using DeckDeckDeck.App.Infrastructure.Persistence;
-using DeckDeckDeck.App.Infrastructure.Platform;
-using DeckDeckDeck.App.Infrastructure.Storage;
-using DeckDeckDeck.App.Models;
-using DeckDeckDeck.App.UseCases;
-using DeckDeckDeck.App.UseCases.Ports;
+// 역할: 하드웨어 스캔코드와 충돌 수식키 해제를 포함해 윈도우 SendInput API로 안정적인 붙여넣기 키 입력을 전달합니다.
 using System.Runtime.InteropServices;
 using DeckDeckDeck.App.Native;
 
@@ -14,38 +6,52 @@ namespace DeckDeckDeck.App.Infrastructure.Platform;
 
 public sealed class Win32KeyboardInputAdapter : IWin32KeyboardInputAdapter
 {
-    public bool SendCtrlV()
-    {
-        var inputs = new[]
-        {
-            CreateKeyInput(Win32Constants.VkControl, keyUp: false),
-            CreateKeyInput(Win32Constants.VkV, keyUp: false),
-            CreateKeyInput(Win32Constants.VkV, keyUp: true),
-            CreateKeyInput(Win32Constants.VkControl, keyUp: true)
-        };
+    public bool SendCtrlV() => SendPasteShortcut(includeShift: false);
 
-        var sent = User32.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<User32.Input>());
-        return sent == inputs.Length;
+    public bool SendCtrlShiftV() => SendPasteShortcut(includeShift: true);
+
+    private static bool SendPasteShortcut(bool includeShift)
+    {
+        var inputs = new List<User32.Input>(10);
+
+        // 핫키 실행 직후 Alt/Win 키가 아직 눌려 있으면 Ctrl+Alt+V 등으로 변질되지 않게 먼저 해제한다.
+        AppendReleaseIfPressed(inputs, Win32Constants.VkLMenu);
+        AppendReleaseIfPressed(inputs, Win32Constants.VkRMenu);
+        AppendReleaseIfPressed(inputs, Win32Constants.VkLWin);
+        AppendReleaseIfPressed(inputs, Win32Constants.VkRWin);
+
+        inputs.Add(CreateKeyInput(Win32Constants.VkControl, keyUp: false));
+        if (includeShift)
+        {
+            inputs.Add(CreateKeyInput(Win32Constants.VkShift, keyUp: false));
+        }
+
+        inputs.Add(CreateKeyInput(Win32Constants.VkV, keyUp: false));
+        inputs.Add(CreateKeyInput(Win32Constants.VkV, keyUp: true));
+
+        if (includeShift)
+        {
+            inputs.Add(CreateKeyInput(Win32Constants.VkShift, keyUp: true));
+        }
+
+        inputs.Add(CreateKeyInput(Win32Constants.VkControl, keyUp: true));
+
+        var array = inputs.ToArray();
+        var sent = User32.SendInput((uint)array.Length, array, Marshal.SizeOf<User32.Input>());
+        return sent == array.Length;
     }
 
-    public bool SendCtrlShiftV()
+    private static void AppendReleaseIfPressed(List<User32.Input> inputs, ushort virtualKey)
     {
-        var inputs = new[]
+        if ((User32.GetAsyncKeyState(virtualKey) & 0x8000) != 0)
         {
-            CreateKeyInput(Win32Constants.VkControl, keyUp: false),
-            CreateKeyInput(Win32Constants.VkShift, keyUp: false),
-            CreateKeyInput(Win32Constants.VkV, keyUp: false),
-            CreateKeyInput(Win32Constants.VkV, keyUp: true),
-            CreateKeyInput(Win32Constants.VkShift, keyUp: true),
-            CreateKeyInput(Win32Constants.VkControl, keyUp: true)
-        };
-
-        var sent = User32.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<User32.Input>());
-        return sent == inputs.Length;
+            inputs.Add(CreateKeyInput(virtualKey, keyUp: true));
+        }
     }
 
     private static User32.Input CreateKeyInput(ushort virtualKey, bool keyUp)
     {
+        var scanCode = (ushort)(User32.MapVirtualKey(virtualKey, 0) & 0xFF);
         return new User32.Input
         {
             Type = Win32Constants.InputKeyboard,
@@ -54,6 +60,7 @@ public sealed class Win32KeyboardInputAdapter : IWin32KeyboardInputAdapter
                 Keyboard = new User32.KeyboardInput
                 {
                     VirtualKey = virtualKey,
+                    ScanCode = scanCode,
                     Flags = keyUp ? Win32Constants.KeyeventfKeyup : 0
                 }
             }

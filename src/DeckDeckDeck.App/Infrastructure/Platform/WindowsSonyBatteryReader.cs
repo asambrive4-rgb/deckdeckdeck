@@ -63,27 +63,30 @@ internal sealed class WindowsSonyBatteryReader : IWindowsSonyBatteryReader
 
     private static async Task<int?> QueryAsync(ulong bluetoothAddress, CancellationToken cancellationToken)
     {
-        using var device = await BluetoothDevice.FromBluetoothAddressAsync(bluetoothAddress);
-        if (device is null)
-        {
-            return null;
-        }
-
-        var services = await device.GetRfcommServicesForIdAsync(
-            RfcommServiceId.FromUuid(SonyServiceUuid),
-            BluetoothCacheMode.Uncached);
-        if (services.Services.Count == 0)
-        {
-            return null;
-        }
-
-        var service = services.Services[0];
-        using var socket = new StreamSocket();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(QueryTimeout);
 
         try
         {
+            using var device = await BluetoothDevice.FromBluetoothAddressAsync(bluetoothAddress)
+                .AsTask(timeout.Token);
+            if (device is null)
+            {
+                return null;
+            }
+
+            var services = await device.GetRfcommServicesForIdAsync(
+                    RfcommServiceId.FromUuid(SonyServiceUuid),
+                    BluetoothCacheMode.Uncached)
+                .AsTask(timeout.Token);
+            if (services.Services.Count == 0)
+            {
+                return null;
+            }
+
+            using var service = services.Services[0];
+            using var socket = new StreamSocket();
+
             await socket.ConnectAsync(service.ConnectionHostName, service.ConnectionServiceName)
                 .AsTask(timeout.Token);
 
@@ -103,6 +106,12 @@ internal sealed class WindowsSonyBatteryReader : IWindowsSonyBatteryReader
             while (true)
             {
                 var received = await reader.LoadAsync(256).AsTask(timeout.Token);
+                if (received == 0)
+                {
+                    // 원격 기기가 RFCOMM 스트림을 닫았을 때 CPU 100% 무한 루프를 방지한다.
+                    return null;
+                }
+
                 var bytes = new byte[received];
                 reader.ReadBytes(bytes);
 

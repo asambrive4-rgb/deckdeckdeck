@@ -24,11 +24,35 @@ internal sealed class BackupArchive
         string imagesPath,
         string iconCachePath)
     {
-        using var zipStream = new FileStream(backupPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        using var archive = new ZipArchive(zipStream, ZipArchiveMode.Create);
-        archive.CreateEntryFromFile(databaseSnapshotPath, DatabaseEntryName, CompressionLevel.Optimal);
-        AddDirectoryToArchive(archive, imagesPath, ImagesEntryRoot);
-        AddDirectoryToArchive(archive, iconCachePath, IconCacheEntryRoot);
+        // 임시 파일에 완전히 기록한 뒤 원자적으로 이동해 중단 시 손상된 .zip 잔류를 방지한다.
+        var tempZipPath = $"{backupPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var zipStream = new FileStream(tempZipPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create))
+            {
+                archive.CreateEntryFromFile(databaseSnapshotPath, DatabaseEntryName, CompressionLevel.Optimal);
+                AddDirectoryToArchive(archive, imagesPath, ImagesEntryRoot);
+                AddDirectoryToArchive(archive, iconCachePath, IconCacheEntryRoot);
+            }
+
+            File.Move(tempZipPath, backupPath, overwrite: false);
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(tempZipPath))
+                {
+                    File.Delete(tempZipPath);
+                }
+            }
+            catch
+            {
+            }
+
+            throw;
+        }
     }
 
     public RestoreArchiveResult ExtractRestoreArchive(string backupZipPath, string extractedDirectory)

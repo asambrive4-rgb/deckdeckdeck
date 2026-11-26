@@ -1,9 +1,11 @@
-// 역할: 여러 모니터 환경에서 창이 화면 경계를 벗어나지 않도록 최적의 표시 위치와 크기를 계산합니다.
-using DeckDeckDeck.App.Domain;
-using DeckDeckDeck.App.Models;
+// 역할: 여러 모니터와 혼합 DPI 환경에서 창 및 플로팅 오버레이가 활성 화면 경계 안에 정확히 배치되도록 최적 좌표를 계산합니다.
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using DeckDeckDeck.App.Domain;
+using DeckDeckDeck.App.Models;
+using DeckDeckDeck.App.Native;
 using FormsScreen = System.Windows.Forms.Screen;
 using WpfWindow = System.Windows.Window;
 
@@ -14,6 +16,89 @@ public sealed class WindowPlacementResolver
     public const double DefaultMargin = 24;
 
     private const double MinimumVisibleSize = 48;
+    private const int MdtEffectiveDpi = 0;
+
+    internal static Rect GetActiveMonitorWorkArea(WpfWindow? referenceWindow = null)
+    {
+        try
+        {
+            var hMonitor = ResolveActiveMonitorHandle(referenceWindow);
+            if (hMonitor != IntPtr.Zero)
+            {
+                var info = new User32.MonitorInfo { CbSize = Marshal.SizeOf<User32.MonitorInfo>() };
+                if (User32.GetMonitorInfo(hMonitor, ref info))
+                {
+                    var (scaleX, scaleY) = GetMonitorDpiScale(hMonitor, referenceWindow);
+                    return new Rect(
+                        info.RcWork.Left / scaleX,
+                        info.RcWork.Top / scaleY,
+                        (info.RcWork.Right - info.RcWork.Left) / scaleX,
+                        (info.RcWork.Bottom - info.RcWork.Top) / scaleY);
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to primary work area if monitor query fails.
+        }
+
+        return SystemParameters.WorkArea;
+    }
+
+    private static IntPtr ResolveActiveMonitorHandle(WpfWindow? referenceWindow)
+    {
+        if (User32.GetCursorPos(out var cursor))
+        {
+            var fromCursor = User32.MonitorFromPoint(cursor, Win32Constants.MonitorDefaultToNearest);
+            if (fromCursor != IntPtr.Zero)
+            {
+                return fromCursor;
+            }
+        }
+
+        var foreground = User32.GetForegroundWindow();
+        if (foreground != IntPtr.Zero)
+        {
+            var fromForeground = User32.MonitorFromWindow(foreground, Win32Constants.MonitorDefaultToNearest);
+            if (fromForeground != IntPtr.Zero)
+            {
+                return fromForeground;
+            }
+        }
+
+        if (referenceWindow is not null)
+        {
+            var hwnd = new WindowInteropHelper(referenceWindow).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                return User32.MonitorFromWindow(hwnd, Win32Constants.MonitorDefaultToNearest);
+            }
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private static (double ScaleX, double ScaleY) GetMonitorDpiScale(IntPtr hMonitor, WpfWindow? referenceWindow)
+    {
+        if (hMonitor != IntPtr.Zero
+            && User32.GetDpiForMonitor(hMonitor, MdtEffectiveDpi, out var dpiX, out var dpiY) == 0
+            && dpiX > 0
+            && dpiY > 0)
+        {
+            return (dpiX / 96.0, dpiY / 96.0);
+        }
+
+        if (referenceWindow is not null)
+        {
+            var matrix = PresentationSource.FromVisual(referenceWindow)?.CompositionTarget?.TransformToDevice;
+            if (matrix is { M11: > 0, M22: > 0 })
+            {
+                return (matrix.Value.M11, matrix.Value.M22);
+            }
+        }
+
+        return (1.0, 1.0);
+    }
 
     public WindowPlacement ResolveForWindow(
         WpfWindow window,
@@ -90,11 +175,33 @@ public sealed class WindowPlacementResolver
             .ToArray();
     }
 
-    private static WindowWorkArea ToWorkArea(FormsScreen screen, Matrix transformFromDevice)
+    private static WindowWorkArea ToWorkArea(FormsScreen screen, Matrix fallbackTransformFromDevice)
     {
         var area = screen.WorkingArea;
-        var topLeft = transformFromDevice.Transform(new Point(area.Left, area.Top));
-        var bottomRight = transformFromDevice.Transform(new Point(area.Right, area.Bottom));
+        var centerPoint = new User32.Point
+        {
+            X = area.Left + (area.Width / 2),
+            Y = area.Top + (area.Height / 2)
+        };
+        var hMonitor = User32.MonitorFromPoint(centerPoint, Win32Constants.MonitorDefaultToNearest);
+        if (hMonitor != IntPtr.Zero
+            && User32.GetDpiForMonitor(hMonitor, MdtEffectiveDpi, out var dpiX, out var dpiY) == 0
+            && dpiX > 0
+            && dpiY > 0)
+        {
+            var scaleX = dpiX / 96.0;
+            var scaleY = dpiY / 96.0;
+            return new WindowWorkArea(
+                screen.DeviceName,
+                area.Left / scaleX,
+                area.Top / scaleY,
+                area.Width / scaleX,
+                area.Height / scaleY,
+                screen.Primary);
+        }
+
+        var topLeft = fallbackTransformFromDevice.Transform(new Point(area.Left, area.Top));
+        var bottomRight = fallbackTransformFromDevice.Transform(new Point(area.Right, area.Bottom));
 
         return new WindowWorkArea(
             screen.DeviceName,

@@ -169,6 +169,11 @@ public sealed class NumpadCapture : IDisposable
 
         var message = wParam.ToInt32();
         var keyboardInput = Marshal.PtrToStructure<User32.KeyboardLowLevelHookStruct>(lParam);
+        if ((keyboardInput.Flags & Win32Constants.LlkHfInjected) != 0)
+        {
+            return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+        }
+
         return ProcessKeyboardEvent(message, keyboardInput.VirtualKeyCode)
             ? new IntPtr(1)
             : User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);

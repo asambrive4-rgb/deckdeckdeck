@@ -1,13 +1,22 @@
-// 역할: 윈도우 화면 모서리에 작업 완료나 알림 메시지를 담은 토스트 팝업을 표시합니다.
+// 역할: 활성 모니터 모서리에 키보드 포커스를 빼앗지 않는(WS_EX_NOACTIVATE) 비방해 알림 토스트 팝업을 표시합니다.
 using System.Media;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
+using DeckDeckDeck.App.Infrastructure.Platform;
+using DeckDeckDeck.App.Native;
 using DeckDeckDeck.App.UseCases.Ports;
 
 namespace DeckDeckDeck.App.Infrastructure.Gateways;
 
 public sealed class WpfToastNotificationGateway : IToastNotificationPort
 {
+    private static readonly SolidColorBrush BackgroundBrush = CreateFrozenBrush("#2B2523");
+    private static readonly SolidColorBrush BorderBrush = CreateFrozenBrush("#D97448");
+    private static readonly SolidColorBrush MessageBrush = CreateFrozenBrush("#E5DFD5");
+
     private readonly Dispatcher _dispatcher;
 
     public WpfToastNotificationGateway(Dispatcher? dispatcher = null)
@@ -17,14 +26,16 @@ public sealed class WpfToastNotificationGateway : IToastNotificationPort
 
     public void ShowToast(string title, string message)
     {
+        if (_dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
         _dispatcher.BeginInvoke(() =>
         {
             try
             {
-                if (Application.Current?.MainWindow is Window mainWindow)
-                {
-                    ShowCustomToastWindow(title, message, mainWindow);
-                }
+                ShowCustomToastWindow(title, message);
             }
             catch
             {
@@ -43,7 +54,7 @@ public sealed class WpfToastNotificationGateway : IToastNotificationPort
         }
     }
 
-    private static void ShowCustomToastWindow(string title, string message, Window owner)
+    private static void ShowCustomToastWindow(string title, string message)
     {
         var toast = new Window
         {
@@ -52,54 +63,74 @@ public sealed class WpfToastNotificationGateway : IToastNotificationPort
             Height = 70,
             WindowStyle = WindowStyle.None,
             AllowsTransparency = true,
-            Background = System.Windows.Media.Brushes.Transparent,
+            Background = Brushes.Transparent,
             Topmost = true,
             ShowInTaskbar = false,
+            ShowActivated = false,
+            Focusable = false,
             WindowStartupLocation = WindowStartupLocation.Manual
         };
 
-        var border = new System.Windows.Controls.Border
+        var border = new Border
         {
-            Background = (System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFrom("#2B2523")!,
+            Background = BackgroundBrush,
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(14, 10, 14, 10),
             BorderThickness = new Thickness(1.5),
-            BorderBrush = (System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFrom("#D97448")!
+            BorderBrush = BorderBrush
         };
 
-        var stack = new System.Windows.Controls.StackPanel();
-        var titleBlock = new System.Windows.Controls.TextBlock
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock
         {
             Text = title,
             FontWeight = FontWeights.Bold,
-            Foreground = System.Windows.Media.Brushes.White,
+            Foreground = Brushes.White,
             FontSize = 13
-        };
-        var msgBlock = new System.Windows.Controls.TextBlock
+        });
+        stack.Children.Add(new TextBlock
         {
             Text = message,
-            Foreground = (System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFrom("#E5DFD5")!,
+            Foreground = MessageBrush,
             FontSize = 11,
             Margin = new Thickness(0, 3, 0, 0)
-        };
+        });
 
-        stack.Children.Add(titleBlock);
-        stack.Children.Add(msgBlock);
         border.Child = stack;
         toast.Content = border;
 
-        var workArea = SystemParameters.WorkArea;
+        // 포커스를 빼앗지 않도록 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW 적용
+        var hwnd = new WindowInteropHelper(toast).EnsureHandle();
+        if (hwnd != IntPtr.Zero)
+        {
+            var exStyle = User32.GetWindowLong(hwnd, Win32Constants.GwlExstyle);
+            User32.SetWindowLong(
+                hwnd,
+                Win32Constants.GwlExstyle,
+                exStyle | Win32Constants.WsExNoactivate | Win32Constants.WsExToolwindow);
+        }
+
+        var workArea = WindowPlacementResolver.GetActiveMonitorWorkArea(toast);
         toast.Left = workArea.Right - 320;
         toast.Top = workArea.Bottom - 85;
+        toast.MouseLeftButtonUp += (_, _) => toast.Close();
 
         toast.Show();
 
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
-        timer.Tick += (s, e) =>
+        timer.Tick += (_, _) =>
         {
             timer.Stop();
             toast.Close();
         };
+        toast.Closed += (_, _) => timer.Stop();
         timer.Start();
+    }
+
+    private static SolidColorBrush CreateFrozenBrush(string hex)
+    {
+        var brush = (SolidColorBrush)new BrushConverter().ConvertFrom(hex)!;
+        brush.Freeze();
+        return brush;
     }
 }

@@ -26,6 +26,8 @@ public sealed class SlotTimerUseCases : ISlotTimerUseCases, IDisposable
     private readonly ConcurrentDictionary<SlotKey, ActiveTimerInfo> _activeTimers = new();
     private readonly Timer _tickTimer;
     private readonly object _lock = new();
+    private bool _disposed;
+    private int _tickInProgress;
 
     public event EventHandler<SlotTimerStateChangedEventArgs>? TimerStateChanged;
 
@@ -80,70 +82,108 @@ public sealed class SlotTimerUseCases : ISlotTimerUseCases, IDisposable
             _toastPort.ShowToast("타이머 정지", "타이머가 정지되었습니다.");
         }
 
-        if (_activeTimers.IsEmpty)
-        {
-            _tickTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        }
+        StopTickerIfEmpty();
     }
 
     private void EnsureTickerRunning()
     {
         lock (_lock)
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             _tickTimer.Change(0, 500);
+        }
+    }
+
+    private void StopTickerIfEmpty()
+    {
+        lock (_lock)
+        {
+            if (_disposed || !_activeTimers.IsEmpty)
+            {
+                return;
+            }
+
+            _tickTimer.Change(Timeout.Infinite, Timeout.Infinite);
         }
     }
 
     private void OnTick(object? state)
     {
-        var now = DateTimeOffset.UtcNow;
-        var expiredList = new List<SlotKey>();
-
-        foreach (var kvp in _activeTimers)
+        if (Interlocked.CompareExchange(ref _tickInProgress, 1, 0) != 0)
         {
-            var slotKey = kvp.Key;
-            var info = kvp.Value;
-
-            var remaining = info.TargetEndTimeUtc - now;
-            if (remaining <= TimeSpan.Zero)
-            {
-                expiredList.Add(slotKey);
-            }
-            else
-            {
-                var timerState = new SlotTimerState(slotKey, info.TotalDuration, remaining, true, info.TargetEndTimeUtc);
-                TimerStateChanged?.Invoke(this, new SlotTimerStateChangedEventArgs(slotKey, timerState));
-            }
+            return;
         }
 
-        foreach (var expiredSlot in expiredList)
-        {
-            if (_activeTimers.TryRemove(expiredSlot, out var info))
-            {
-                var completedState = SlotTimerState.Stopped(expiredSlot);
-                TimerStateChanged?.Invoke(this, new SlotTimerStateChangedEventArgs(expiredSlot, completedState));
-
-                string displayDuration = info.TotalDuration.TotalSeconds < 60
-                    ? $"{info.TotalDuration.TotalSeconds:F0}초"
-                    : $"{info.TotalDuration.TotalMinutes:F0}분";
-
-                _toastPort.ShowToast("타이머 완료!", $"{displayDuration} 타이머가 종료되었습니다.");
-                _toastPort.PlayCompletionSound();
-            }
-        }
-
-        if (_activeTimers.IsEmpty)
+        try
         {
             lock (_lock)
             {
-                _tickTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                if (_disposed)
+                {
+                    return;
+                }
             }
+
+            var now = DateTimeOffset.UtcNow;
+            var expiredList = new List<SlotKey>();
+
+            foreach (var kvp in _activeTimers)
+            {
+                var slotKey = kvp.Key;
+                var info = kvp.Value;
+
+                var remaining = info.TargetEndTimeUtc - now;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    expiredList.Add(slotKey);
+                }
+                else
+                {
+                    var timerState = new SlotTimerState(slotKey, info.TotalDuration, remaining, true, info.TargetEndTimeUtc);
+                    TimerStateChanged?.Invoke(this, new SlotTimerStateChangedEventArgs(slotKey, timerState));
+                }
+            }
+
+            foreach (var expiredSlot in expiredList)
+            {
+                if (_activeTimers.TryRemove(expiredSlot, out var info))
+                {
+                    var completedState = SlotTimerState.Stopped(expiredSlot);
+                    TimerStateChanged?.Invoke(this, new SlotTimerStateChangedEventArgs(expiredSlot, completedState));
+
+                    string displayDuration = info.TotalDuration.TotalSeconds < 60
+                        ? $"{info.TotalDuration.TotalSeconds:F0}초"
+                        : $"{info.TotalDuration.TotalMinutes:F0}분";
+
+                    _toastPort.ShowToast("타이머 완료!", $"{displayDuration} 타이머가 종료되었습니다.");
+                    _toastPort.PlayCompletionSound();
+                }
+            }
+
+            StopTickerIfEmpty();
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _tickInProgress, 0);
         }
     }
 
     public void Dispose()
     {
-        _tickTimer.Dispose();
-        _activeTimers.Clear();
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _tickTimer.Dispose();
+            _activeTimers.Clear();
+        }
     }
 }

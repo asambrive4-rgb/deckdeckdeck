@@ -58,7 +58,18 @@ internal sealed class DirectHotkeyCoordinator : IDisposable
         _directHotkeyRegistrar.Refresh(registrations);
         UpdateSuspension();
 
-        if (_isStarted || registrations.Count == 0)
+        if (registrations.Count == 0)
+        {
+            if (_isStarted)
+            {
+                _directHotkeyRegistrar.Stop();
+                _isStarted = false;
+            }
+
+            return [];
+        }
+
+        if (_isStarted)
         {
             return [];
         }

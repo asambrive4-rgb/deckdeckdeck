@@ -637,29 +637,18 @@ internal sealed class RemoteInstallProjectPickerWindow : Window
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "AndroidStudioProjects");
 
-        using var dialog = new System.Windows.Forms.FolderBrowserDialog
+        var dialog = new Microsoft.Win32.OpenFolderDialog
         {
-            Description = "원격설치할 Android 프로젝트 폴더 선택",
-            UseDescriptionForTitle = true,
+            Title = "원격설치할 Android 프로젝트 폴더 선택",
             InitialDirectory = Directory.Exists(initialDir) ? initialDir : string.Empty
         };
 
-        var wasTopmost = Topmost;
-        Topmost = false;
-        try
+        if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FolderName))
         {
-            if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK
-                || string.IsNullOrWhiteSpace(dialog.SelectedPath))
-            {
-                return;
-            }
+            return;
+        }
 
-            SelectProject(dialog.SelectedPath, autoConfirmIfSingleModule: false);
-        }
-        finally
-        {
-            Topmost = wasTopmost;
-        }
+        SelectProject(dialog.FolderName, autoConfirmIfSingleModule: false);
     }
 
     private void SelectProject(string projectPath, bool autoConfirmIfSingleModule)

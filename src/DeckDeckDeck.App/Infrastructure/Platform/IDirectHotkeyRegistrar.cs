@@ -11,5 +11,9 @@ public interface IDirectHotkeyRegistrar : IDisposable
 
     IReadOnlyList<string> Start();
 
+    void Stop()
+    {
+    }
+
     void Refresh(IReadOnlyList<DirectHotkeyRegistration> registrations);
 }

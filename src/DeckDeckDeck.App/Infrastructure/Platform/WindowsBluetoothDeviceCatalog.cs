@@ -1,4 +1,4 @@
-// 역할: 윈도우에 페어링된 블루투스 장치 목록 검색, 연결 상태 판별 및 오디오 우선 기기 매칭을 수행합니다.
+// 역할: 윈도우에 페어링된 블루투스 장치 목록 검색, 활성 오디오 엔드포인트 기반 실제 연결 판별 및 전역 장치 변경 감시를 수행합니다.
 using System.Runtime.InteropServices;
 using System.Text;
 using DeckDeckDeck.App.Domain;
@@ -10,13 +10,27 @@ internal interface IWindowsBluetoothDeviceCatalog : IDisposable
 {
     event EventHandler? DevicesChanged;
 
+    void StartGlobalMonitoring()
+    {
+    }
+
     WindowsBluetoothResolution Resolve(WindowsAudioEndpoint endpoint);
 
     WindowsBluetoothResolution ResolveBestConnectedDevice(
         WindowsAudioEndpoint? endpoint,
         string? preferredDeviceName = null);
 
+    WindowsBluetoothResolution ResolveBestConnectedDevice(
+        WindowsAudioEndpoint? endpoint,
+        IReadOnlyList<WindowsAudioEndpoint>? activeEndpoints,
+        string? preferredDeviceName = null) =>
+        ResolveBestConnectedDevice(endpoint, preferredDeviceName);
+
     IReadOnlyList<BluetoothDeviceItem> EnumerateAllPairedDevices();
+
+    IReadOnlyList<BluetoothDeviceItem> EnumerateAllPairedDevices(
+        IReadOnlyList<WindowsAudioEndpoint>? activeEndpoints) =>
+        EnumerateAllPairedDevices();
 
     void WatchMatchedDevices(IReadOnlyList<WindowsBluetoothDevice> devices);
 }
@@ -33,7 +47,8 @@ internal sealed record WindowsBluetoothDevice(
 internal sealed record WindowsBluetoothResolution(
     bool IsBluetoothAudioConnected,
     string DeviceName,
-    IReadOnlyList<WindowsBluetoothDevice> MatchedDevices)
+    IReadOnlyList<WindowsBluetoothDevice> MatchedDevices,
+    bool IsAudioEndpointActive = false)
 {
     public int? CachedBatteryPercent => MatchedDevices
         .Select(device => device.BatteryPercent)
@@ -52,6 +67,7 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
     internal const uint ContainerIdPropertyId = 2;
 
     private static readonly Guid BluetoothClassGuid = new("E0CBF06C-CD8B-4647-BB8A-263B43F0F974");
+    private static readonly Guid BluetoothDeviceInterfaceGuid = new("00F40965-E89D-4487-9890-87C3ABB211F4");
     private static readonly Guid BluetoothLeDeviceInterfaceGuid = new("781AEE18-7733-4CE4-ADD0-91F41C67B592");
     private static readonly DEVPROPKEY BatteryLevelKey = new(
         new Guid("104EA319-6EE2-4701-BD47-8DDBF425BBE5"), 2);
@@ -68,6 +84,7 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
     private const uint DigcfDeviceInterface = 0x00000010;
     private const uint CrSuccess = 0;
     private const uint CmLocateDevNodePhantom = 0x00000001;
+    private const uint CmNotifyFilterTypeDeviceInterface = 0;
     private const uint CmNotifyFilterTypeDeviceInstance = 2;
     private const int MaxDeviceIdLength = 200;
     private const int MaxAncestryDepth = 12;
@@ -75,6 +92,8 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
     private readonly object _sync = new();
     private readonly CmNotificationCallback _notificationCallback;
     private readonly List<IntPtr> _notificationHandles = [];
+    private readonly List<IntPtr> _globalNotificationHandles = [];
+    private bool _globalMonitoringStarted;
     private bool _disposed;
 
     public WindowsBluetoothDeviceCatalog()
@@ -83,6 +102,22 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
     }
 
     public event EventHandler? DevicesChanged;
+
+    public void StartGlobalMonitoring()
+    {
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_globalMonitoringStarted)
+            {
+                return;
+            }
+
+            RegisterInterfaceNotification(BluetoothDeviceInterfaceGuid);
+            RegisterInterfaceNotification(BluetoothLeDeviceInterfaceGuid);
+            _globalMonitoringStarted = true;
+        }
+    }
 
     public WindowsBluetoothResolution Resolve(WindowsAudioEndpoint endpoint)
     {
@@ -93,10 +128,41 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
 
     public WindowsBluetoothResolution ResolveBestConnectedDevice(
         WindowsAudioEndpoint? endpoint,
+        string? preferredDeviceName = null) =>
+        ResolveBestConnectedDevice(endpoint, activeEndpoints: null, preferredDeviceName);
+
+    public WindowsBluetoothResolution ResolveBestConnectedDevice(
+        WindowsAudioEndpoint? endpoint,
+        IReadOnlyList<WindowsAudioEndpoint>? activeEndpoints,
         string? preferredDeviceName = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var devices = EnumerateBluetoothDevices(presentOnly: true);
+        var effectiveActiveEndpoints = activeEndpoints ?? (endpoint is not null ? [endpoint] : []);
+        return ResolveBestConnectedDeviceCore(
+            endpoint,
+            effectiveActiveEndpoints,
+            devices,
+            preferredDeviceName,
+            BuildEndpointContextTuple);
+    }
+
+    internal static WindowsBluetoothResolution ResolveBestConnectedDeviceCore(
+        WindowsAudioEndpoint? defaultEndpoint,
+        IReadOnlyList<WindowsAudioEndpoint> activeEndpoints,
+        IReadOnlyList<WindowsBluetoothDevice> devices,
+        string? preferredDeviceName,
+        Func<WindowsAudioEndpoint, (BluetoothDeviceMatchContext Context, bool LooksBluetooth)>? contextBuilder = null)
+    {
+        var effectiveBuilder = contextBuilder ?? BuildEndpointContextTuple;
+        var connectedDevices = devices.Where(d => d.IsPresent).ToList();
+
+        // 기본 출력 + 기타 활성 오디오 엔드포인트 중 실제 블루투스로 판별되는 항목 수집
+        var activeBluetoothResolutions = CollectActiveBluetoothAudioResolutions(
+            defaultEndpoint,
+            activeEndpoints,
+            devices,
+            effectiveBuilder);
 
         // 1. 수동 지정 기기가 있는 경우 (고정 모드)
         if (!string.IsNullOrWhiteSpace(preferredDeviceName))
@@ -104,55 +170,41 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
             var cleanedPreferred = BluetoothAudioStatusRules.CleanDeviceName(preferredDeviceName);
             var normalizedPreferred = BluetoothAudioStatusRules.NormalizeDeviceName(preferredDeviceName);
 
-            // 1-1. 기본 오디오 엔드포인트가 일치하고 활성 블루투스인 경우
-            if (endpoint is not null)
+            // 1-1. 활성 블루투스 오디오 엔드포인트 중 수동 지정 기기와 일치하는 항목 우선 (기본 출력 아니어도 감지)
+            var matchedAudio = activeBluetoothResolutions.FirstOrDefault(r =>
+                MatchesPreferredName(r.DeviceName, cleanedPreferred, normalizedPreferred));
+            if (matchedAudio is not null)
             {
-                var cleanedEndpoint = BluetoothAudioStatusRules.CleanDeviceName(endpoint.DeviceName);
-                var normalizedEndpoint = BluetoothAudioStatusRules.NormalizeDeviceName(endpoint.DeviceName);
-                if (string.Equals(cleanedEndpoint, cleanedPreferred, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(normalizedEndpoint, normalizedPreferred, StringComparison.OrdinalIgnoreCase))
-                {
-                    var preferredAudioResolution = ResolveCore(endpoint, devices);
-                    if (preferredAudioResolution.IsBluetoothAudioConnected)
-                    {
-                        return preferredAudioResolution with { DeviceName = cleanedPreferred };
-                    }
-                }
+                return matchedAudio with { DeviceName = cleanedPreferred, IsAudioEndpointActive = true };
             }
 
-            // 1-2. 현재 연결된 블루투스 주변 기기 중에서 일치하는 기기 탐색
-            var matchedPeripheral = devices
+            // 1-2. 실제 연결(IsPresent == true)된 블루투스 주변 기기 중 일치하는 기기 탐색
+            var matchedPeripheral = connectedDevices
                 .Where(IsUserPeripheralDevice)
-                .FirstOrDefault(d =>
-                    string.Equals(BluetoothAudioStatusRules.CleanDeviceName(d.DeviceName), cleanedPreferred, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(BluetoothAudioStatusRules.NormalizeDeviceName(d.DeviceName), normalizedPreferred, StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(d => MatchesPreferredName(d.DeviceName, cleanedPreferred, normalizedPreferred));
 
             if (matchedPeripheral is not null)
             {
-                var matchedDevices = devices
-                    .Where(d => (matchedPeripheral.ContainerId is not null && d.ContainerId == matchedPeripheral.ContainerId)
-                        || string.Equals(d.InstanceId, matchedPeripheral.InstanceId, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-
-                return new WindowsBluetoothResolution(true, cleanedPreferred, matchedDevices);
+                var matchedDevices = ExpandMatchedDevices(matchedPeripheral, devices);
+                return new WindowsBluetoothResolution(true, cleanedPreferred, matchedDevices, IsAudioEndpointActive: false);
             }
 
             // 1-3. 연결되지 않은 경우에도 상단바에 기기명을 항상 유지
-            return new WindowsBluetoothResolution(false, cleanedPreferred, []);
+            return new WindowsBluetoothResolution(false, cleanedPreferred, [], IsAudioEndpointActive: false);
         }
 
         // 2. 자동 감지 모드
-        // 2-1. 오디오 엔드포인트가 제공되었고, 블루투스 기기로 매칭된다면 오디오 기기 우선 반환
-        if (endpoint is not null && ResolveCore(endpoint, devices) is { IsBluetoothAudioConnected: true } audioResolution)
+        // 2-1. 기본 오디오 또는 기타 활성 블루투스 오디오 엔드포인트가 있으면 최우선 반환
+        if (activeBluetoothResolutions.Count > 0)
         {
-            return audioResolution;
+            return activeBluetoothResolutions[0];
         }
 
-        // 2-2. 오디오가 블루투스가 아닌 경우: 현재 시스템에 연결된 사용자 블루투스 기기 탐색
-        var candidates = devices.Where(IsUserPeripheralDevice).ToList();
+        // 2-2. 활성 블루투스 오디오가 없는 경우: 실제 연결(IsPresent == true)된 사용자 블루투스 기기 탐색
+        var candidates = connectedDevices.Where(IsUserPeripheralDevice).ToList();
         if (candidates.Count == 0)
         {
-            return new WindowsBluetoothResolution(false, string.Empty, []);
+            return new WindowsBluetoothResolution(false, string.Empty, [], IsAudioEndpointActive: false);
         }
 
         // 우선순위:
@@ -165,26 +217,44 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
             .ThenByDescending(d => d.BatteryPercent is >= 0 and <= 100)
             .First();
 
-        var matchedList = devices
-            .Where(d => (best.ContainerId is not null && d.ContainerId == best.ContainerId)
-                || string.Equals(d.InstanceId, best.InstanceId, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-
+        var matchedList = ExpandMatchedDevices(best, devices);
         var displayName = BluetoothAudioStatusRules.CleanDeviceName(best.DeviceName);
-        return new WindowsBluetoothResolution(true, displayName, matchedList);
+        return new WindowsBluetoothResolution(true, displayName, matchedList, IsAudioEndpointActive: false);
     }
 
-    public IReadOnlyList<BluetoothDeviceItem> EnumerateAllPairedDevices()
+    public IReadOnlyList<BluetoothDeviceItem> EnumerateAllPairedDevices() =>
+        EnumerateAllPairedDevices(activeEndpoints: null);
+
+    public IReadOnlyList<BluetoothDeviceItem> EnumerateAllPairedDevices(
+        IReadOnlyList<WindowsAudioEndpoint>? activeEndpoints)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         var allDevices = EnumerateBluetoothDevices(presentOnly: false);
-        var presentInstanceIds = allDevices
-            .Where(d => d.IsPresent)
-            .Select(d => d.InstanceId)
+        var effectiveActiveEndpoints = activeEndpoints ?? WindowsCoreAudioEndpointMonitor.QueryActiveRenderEndpoints();
+        return BuildPairedDeviceItems(allDevices, effectiveActiveEndpoints, BuildEndpointContextTuple);
+    }
+
+    internal static IReadOnlyList<BluetoothDeviceItem> BuildPairedDeviceItems(
+        IReadOnlyList<WindowsBluetoothDevice> allDevices,
+        IReadOnlyList<WindowsAudioEndpoint> activeEndpoints,
+        Func<WindowsAudioEndpoint, (BluetoothDeviceMatchContext Context, bool LooksBluetooth)>? contextBuilder = null)
+    {
+        var effectiveBuilder = contextBuilder ?? BuildEndpointContextTuple;
+        var activeAudioResolutions = CollectActiveBluetoothAudioResolutions(
+            defaultEndpoint: null,
+            activeEndpoints,
+            allDevices,
+            effectiveBuilder);
+
+        var activeAudioNames = activeAudioResolutions
+            .Select(r => BluetoothAudioStatusRules.NormalizeDeviceName(r.DeviceName))
+            .Where(name => name.Length > 0)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var presentContainers = allDevices
-            .Where(d => d.IsPresent && d.ContainerId.HasValue && d.ContainerId != Guid.Empty)
+
+        var activeAudioContainerIds = activeAudioResolutions
+            .SelectMany(r => r.MatchedDevices)
+            .Where(d => d.ContainerId is { } cid && cid != Guid.Empty)
             .Select(d => d.ContainerId!.Value)
             .ToHashSet();
 
@@ -201,15 +271,22 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
         foreach (var group in grouped)
         {
             var deviceName = group.Key;
-            var isConnected = group.Any(d =>
-                presentInstanceIds.Contains(d.InstanceId)
-                || (d.ContainerId.HasValue && presentContainers.Contains(d.ContainerId.Value)));
+            var normalizedName = BluetoothAudioStatusRules.NormalizeDeviceName(deviceName);
+            var isAudioActive = (normalizedName.Length > 0 && activeAudioNames.Contains(normalizedName))
+                || group.Any(d => d.ContainerId is { } cid && activeAudioContainerIds.Contains(cid));
+
+            // 오디오 기기는 실제 활성 오디오 엔드포인트 또는 주 장치 노드 자체의 IsPresent로 판정한다.
+            // (동일 Container 내 잔존 BLE GATT 자식 노드 때문에 미연결 오디오 기기가 연결됨으로 오표시되는 현상 방지)
+            var isDevicePresent = group.Any(d => d.IsPresent);
+            var isConnected = isAudioActive || isDevicePresent;
 
             var battery = group
-                .Where(d => isConnected && presentInstanceIds.Contains(d.InstanceId))
+                .Where(d => isConnected && d.IsPresent)
                 .Select(d => d.BatteryPercent)
                 .FirstOrDefault(b => b is >= 0 and <= 100)
-                ?? group.Select(d => d.BatteryPercent).FirstOrDefault(b => b is >= 0 and <= 100);
+                ?? (isConnected
+                    ? group.Select(d => d.BatteryPercent).FirstOrDefault(b => b is >= 0 and <= 100)
+                    : null);
 
             var category = BluetoothAudioStatusRules.DetermineDeviceCategory(deviceName);
 
@@ -227,11 +304,90 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
             .ToList();
     }
 
+    internal static IReadOnlySet<Guid> GetContainerIdsForBluetoothAddress(ulong bluetoothAddress)
+    {
+        var addressHex = $"{bluetoothAddress:X12}";
+        try
+        {
+            var devices = EnumerateBluetoothDevices(presentOnly: false);
+            return devices
+                .Where(d => d.ContainerId is { } cid
+                    && cid != Guid.Empty
+                    && d.AddressTokens.Contains(addressHex, StringComparer.OrdinalIgnoreCase))
+                .Select(d => d.ContainerId!.Value)
+                .ToHashSet();
+        }
+        catch
+        {
+            return new HashSet<Guid>();
+        }
+    }
+
+    internal static BluetoothDeviceMatchContext BuildEndpointContextPublic(
+        WindowsAudioEndpoint endpoint,
+        out bool looksBluetooth) =>
+        BuildEndpointContext(endpoint, out looksBluetooth);
+
+    private static (BluetoothDeviceMatchContext Context, bool LooksBluetooth) BuildEndpointContextTuple(
+        WindowsAudioEndpoint endpoint)
+    {
+        var context = BuildEndpointContext(endpoint, out var looksBluetooth);
+        return (context, looksBluetooth);
+    }
+
+    private static List<WindowsBluetoothResolution> CollectActiveBluetoothAudioResolutions(
+        WindowsAudioEndpoint? defaultEndpoint,
+        IReadOnlyList<WindowsAudioEndpoint> activeEndpoints,
+        IReadOnlyList<WindowsBluetoothDevice> devices,
+        Func<WindowsAudioEndpoint, (BluetoothDeviceMatchContext Context, bool LooksBluetooth)> contextBuilder)
+    {
+        var orderedEndpoints = new List<WindowsAudioEndpoint>();
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (defaultEndpoint is { IsActive: true } && seenIds.Add(defaultEndpoint.MmDeviceId))
+        {
+            orderedEndpoints.Add(defaultEndpoint);
+        }
+
+        foreach (var ep in activeEndpoints)
+        {
+            if (ep.IsActive && seenIds.Add(ep.MmDeviceId))
+            {
+                orderedEndpoints.Add(ep);
+            }
+        }
+
+        var resolutions = new List<WindowsBluetoothResolution>();
+        foreach (var ep in orderedEndpoints)
+        {
+            var resolution = ResolveCore(ep, devices, contextBuilder);
+            if (resolution.IsBluetoothAudioConnected)
+            {
+                resolutions.Add(resolution with { IsAudioEndpointActive = true });
+            }
+        }
+
+        return resolutions;
+    }
+
+    private static bool MatchesPreferredName(string candidateName, string cleanedPreferred, string normalizedPreferred) =>
+        string.Equals(BluetoothAudioStatusRules.CleanDeviceName(candidateName), cleanedPreferred, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(BluetoothAudioStatusRules.NormalizeDeviceName(candidateName), normalizedPreferred, StringComparison.OrdinalIgnoreCase);
+
+    private static List<WindowsBluetoothDevice> ExpandMatchedDevices(
+        WindowsBluetoothDevice anchor,
+        IReadOnlyList<WindowsBluetoothDevice> allDevices) =>
+        allDevices
+            .Where(d => (anchor.ContainerId is { } cid && cid != Guid.Empty && d.ContainerId == cid)
+                || string.Equals(d.InstanceId, anchor.InstanceId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
     private static WindowsBluetoothResolution ResolveCore(
         WindowsAudioEndpoint endpoint,
-        IReadOnlyList<WindowsBluetoothDevice> devices)
+        IReadOnlyList<WindowsBluetoothDevice> devices,
+        Func<WindowsAudioEndpoint, (BluetoothDeviceMatchContext Context, bool LooksBluetooth)>? contextBuilder = null)
     {
-        var context = BuildEndpointContext(endpoint, out var endpointLooksBluetooth);
+        var (context, endpointLooksBluetooth) = (contextBuilder ?? BuildEndpointContextTuple)(endpoint);
         var matchCandidates = devices
             .Select(device => new BluetoothDeviceMatchCandidate(
                 device.InstanceId,
@@ -260,7 +416,7 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
             displayName = BluetoothAudioStatusRules.CleanDeviceName(matchedDevices[0].DeviceName);
         }
 
-        return new WindowsBluetoothResolution(connected, displayName, matchedDevices);
+        return new WindowsBluetoothResolution(connected, displayName, matchedDevices, IsAudioEndpointActive: connected && endpoint.IsActive);
     }
 
     public void WatchMatchedDevices(IReadOnlyList<WindowsBluetoothDevice> devices)
@@ -311,6 +467,30 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
 
             _disposed = true;
             ClearNotifications();
+            ClearHandleList(_globalNotificationHandles);
+            _globalMonitoringStarted = false;
+        }
+    }
+
+    private void RegisterInterfaceNotification(Guid interfaceClassGuid)
+    {
+        var filter = new CM_NOTIFY_FILTER_INTERFACE
+        {
+            Size = (uint)Marshal.SizeOf<CM_NOTIFY_FILTER_INTERFACE>(),
+            Flags = 0,
+            FilterType = CmNotifyFilterTypeDeviceInterface,
+            Reserved = 0,
+            ClassGuid = interfaceClassGuid
+        };
+
+        if (CM_Register_Notification_Interface(
+                ref filter,
+                IntPtr.Zero,
+                _notificationCallback,
+                out var handle) == CrSuccess
+            && handle != IntPtr.Zero)
+        {
+            _globalNotificationHandles.Add(handle);
         }
     }
 
@@ -325,9 +505,11 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
         return CrSuccess;
     }
 
-    private void ClearNotifications()
+    private void ClearNotifications() => ClearHandleList(_notificationHandles);
+
+    private static void ClearHandleList(List<IntPtr> handles)
     {
-        foreach (var notificationHandle in _notificationHandles)
+        foreach (var notificationHandle in handles)
         {
             try
             {
@@ -339,7 +521,7 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
             }
         }
 
-        _notificationHandles.Clear();
+        handles.Clear();
     }
 
     private static BluetoothDeviceMatchContext BuildEndpointContext(
@@ -915,6 +1097,21 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
         public string InstanceId;
     }
 
+    [StructLayout(LayoutKind.Explicit, Size = 416)]
+    private struct CM_NOTIFY_FILTER_INTERFACE
+    {
+        [FieldOffset(0)]
+        public uint Size;
+        [FieldOffset(4)]
+        public uint Flags;
+        [FieldOffset(8)]
+        public uint FilterType;
+        [FieldOffset(12)]
+        public uint Reserved;
+        [FieldOffset(16)]
+        public Guid ClassGuid;
+    }
+
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr SetupDiGetClassDevs(
         ref Guid classGuid,
@@ -1006,6 +1203,13 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
     private static extern uint CM_Register_Notification(
         ref CM_NOTIFY_FILTER filter,
+        IntPtr context,
+        CmNotificationCallback callback,
+        out IntPtr notificationHandle);
+
+    [DllImport("cfgmgr32.dll", EntryPoint = "CM_Register_Notification", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Register_Notification_Interface(
+        ref CM_NOTIFY_FILTER_INTERFACE filter,
         IntPtr context,
         CmNotificationCallback callback,
         out IntPtr notificationHandle);

@@ -21,7 +21,7 @@ public sealed class SpotifyAppLaunchGatewayAdapter : ISpotifyAppLaunchGateway
     {
         try
         {
-            _startProcess(new ProcessStartInfo
+            using var process = _startProcess(new ProcessStartInfo
             {
                 FileName = "spotify:",
                 UseShellExecute = true

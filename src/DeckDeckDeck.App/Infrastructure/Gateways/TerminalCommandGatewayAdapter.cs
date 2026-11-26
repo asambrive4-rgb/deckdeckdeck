@@ -1,4 +1,5 @@
-// 역할: 파워셸이나 명령 프롬프트(CMD)를 통해 사용자가 지정한 터미널 명령을 실행합니다.
+// 역할: 파워셸(UTF-8 BOM 한글 호환)이나 명령 프롬프트(CMD)를 통해 사용자가 지정한 터미널 명령을 안전하게 실행하고 임시 스크립트·프로세스 핸들을 정리합니다.
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -9,10 +10,12 @@ namespace DeckDeckDeck.App.Infrastructure.Gateways;
 
 public sealed class TerminalCommandGatewayAdapter : ITerminalCommandGateway
 {
-    private static readonly Encoding ScriptEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    private static readonly Encoding CmdScriptEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    private static readonly Encoding PowerShellScriptEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
 
     private readonly Func<ProcessStartInfo, Process?> _startProcess;
     private readonly string _tempDirectory;
+    private int _staleSweepTriggered;
 
     public TerminalCommandGatewayAdapter()
         : this(Path.Combine(Path.GetTempPath(), "DeckDeckDeck", "commands"), Process.Start)
@@ -54,20 +57,38 @@ public sealed class TerminalCommandGatewayAdapter : ITerminalCommandGateway
         if (hasCommand)
         {
             Directory.CreateDirectory(_tempDirectory);
+            SweepStaleScriptsOnce();
             scriptPath = WriteScript(command, shell);
         }
 
-        var process = _startProcess(
-            CreateStartInfo(
-                scriptPath,
-                shell,
-                runAsAdministrator,
-                openTerminalWindow,
-                normalizedWorkingDirectory));
+        Process? process;
+        try
+        {
+            process = _startProcess(
+                CreateStartInfo(
+                    scriptPath,
+                    shell,
+                    runAsAdministrator,
+                    openTerminalWindow,
+                    normalizedWorkingDirectory));
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            if (scriptPath is not null)
+            {
+                TryDeleteFile(scriptPath);
+            }
+
+            return false;
+        }
 
         if (scriptPath is not null)
         {
             DeleteScriptWhenProcessExits(process, scriptPath);
+        }
+        else
+        {
+            process?.Dispose();
         }
 
         return true;
@@ -75,11 +96,47 @@ public sealed class TerminalCommandGatewayAdapter : ITerminalCommandGateway
 
     private string WriteScript(string command, SnippetTerminalShell shell)
     {
-        var extension = shell == SnippetTerminalShell.PowerShell ? ".ps1" : ".cmd";
+        var isPowerShell = shell == SnippetTerminalShell.PowerShell;
+        var extension = isPowerShell ? ".ps1" : ".cmd";
+        var encoding = isPowerShell ? PowerShellScriptEncoding : CmdScriptEncoding;
         var scriptPath = Path.Combine(_tempDirectory, $"{Guid.NewGuid():N}{extension}");
-        File.WriteAllText(scriptPath, command, ScriptEncoding);
+        File.WriteAllText(scriptPath, command, encoding);
 
         return scriptPath;
+    }
+
+    private void SweepStaleScriptsOnce()
+    {
+        if (Interlocked.Exchange(ref _staleSweepTriggered, 1) != 0)
+        {
+            return;
+        }
+
+        var dir = _tempDirectory;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var cutoff = DateTime.UtcNow.AddHours(-24);
+                foreach (var file in Directory.EnumerateFiles(dir))
+                {
+                    if (!file.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase)
+                        && !file.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (File.GetLastWriteTimeUtc(file) < cutoff)
+                    {
+                        TryDeleteFile(file);
+                    }
+                }
+            }
+            catch
+            {
+                // Best-effort stale temp cleanup.
+            }
+        });
     }
 
     private static ProcessStartInfo CreateStartInfo(
@@ -199,16 +256,29 @@ public sealed class TerminalCommandGatewayAdapter : ITerminalCommandGateway
 
         try
         {
+            var disposed = 0;
+            void Cleanup()
+            {
+                if (Interlocked.Exchange(ref disposed, 1) != 0)
+                {
+                    return;
+                }
+
+                TryDeleteFile(scriptPath);
+                try { process.Dispose(); } catch { }
+            }
+
             process.EnableRaisingEvents = true;
-            process.Exited += (_, _) => TryDeleteFile(scriptPath);
+            process.Exited += (_, _) => Cleanup();
             if (process.HasExited)
             {
-                TryDeleteFile(scriptPath);
+                Cleanup();
             }
         }
         catch
         {
-            // Leaving a temp script behind is safer than interrupting command launch.
+            // 관리자 권한(runas) 자식 프로세스는 Exited 접근이 거부될 수 있으므로 핸들만 즉시 해제한다.
+            try { process.Dispose(); } catch { }
         }
     }
 
