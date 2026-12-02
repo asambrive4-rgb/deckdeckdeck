@@ -1,4 +1,4 @@
-// 역할: 지원하는 6개 실행 타입 카탈로그의 패널 매핑, 표시 라벨, 실행 전 숨김 정책이 올바른지 검증하는 단위 테스트 모음입니다.
+// 역할: 지원하는 실행 타입 카탈로그의 패널 매핑, 표시 라벨, 실행 전 숨김 정책이 올바른지 검증하는 단위 테스트 모음입니다.
 using DeckDeckDeck.App.Domain;
 using DeckDeckDeck.App.Models;
 
@@ -21,6 +21,7 @@ public sealed class ExecutableActionTypeCatalogTests
     [InlineData(SnippetActionType.TerminalCommand, FileActionMode.Launch, "adb connect 192.168.0.10:5555", ActionEditorPanel.Android)]
     [InlineData(SnippetActionType.TerminalCommand, FileActionMode.Launch, "adb connect", ActionEditorPanel.Android)]
     [InlineData(SnippetActionType.RemoteInstall, FileActionMode.Launch, null, ActionEditorPanel.Android)]
+    [InlineData(SnippetActionType.Folder, FileActionMode.Launch, null, ActionEditorPanel.Folder)]
     public void GetEditorPanelMapsEveryKnownActionTypeAndPreset(
         SnippetActionType actionType,
         FileActionMode fileActionMode,
@@ -53,6 +54,7 @@ public sealed class ExecutableActionTypeCatalogTests
     [InlineData(SnippetActionType.TerminalCommand, FileActionMode.Launch, "bt-audio connect --device \"WH-1000XM5\"", "시스템·편의 · 블루투스")]
     [InlineData(SnippetActionType.TerminalCommand, FileActionMode.Launch, "adb connect 192.168.0.10:5555", "Android · 무선 ADB")]
     [InlineData(SnippetActionType.RemoteInstall, FileActionMode.Launch, null, "Android · 원격설치")]
+    [InlineData(SnippetActionType.Folder, FileActionMode.Launch, null, "폴더")]
     [InlineData(SnippetActionType.TerminalCommand, FileActionMode.Launch, "echo hello", "터미널")]
     [InlineData(SnippetActionType.TerminalCommand, FileActionMode.Launch, null, "터미널")]
     public void GetDisplayLabelMatchesUnifiedUiCopy(

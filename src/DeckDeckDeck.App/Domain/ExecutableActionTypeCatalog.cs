@@ -1,4 +1,4 @@
-// 역할: 프로그램에서 지원하는 6개 실행 타입 분류와 편집 패널/표시 이름 매핑을 제공합니다.
+// 역할: 프로그램에서 지원하는 실행 타입 분류(붙여넣기, 열기/실행, 미디어, 시스템/편의, 터미널, Android, 폴더)와 편집 패널/표시 이름 매핑을 제공합니다.
 using DeckDeckDeck.App.Models;
 
 namespace DeckDeckDeck.App.Domain;
@@ -22,6 +22,7 @@ public static class ExecutableActionTypeCatalog
         SnippetActionType.MediaAction => ActionEditorPanel.Media,
         SnippetActionType.Timer => ActionEditorPanel.SystemUtility,
         SnippetActionType.RemoteInstall => ActionEditorPanel.Android,
+        SnippetActionType.Folder => ActionEditorPanel.Folder,
         SnippetActionType.TerminalCommand when IsSystemUtilityTerminalCommand(terminalCommand) =>
             ActionEditorPanel.SystemUtility,
         SnippetActionType.TerminalCommand when TerminalCommandParameterRules.IsAdbWirelessConnectCommand(terminalCommand) =>
@@ -41,6 +42,7 @@ public static class ExecutableActionTypeCatalog
         SnippetActionType.MediaAction => "미디어 제어",
         SnippetActionType.Timer => "시스템·편의 · 타이머",
         SnippetActionType.RemoteInstall => "Android · 원격설치",
+        SnippetActionType.Folder => "폴더",
         SnippetActionType.TerminalCommand when TerminalCommandParameterRules.IsTurnOffDisplayCommand(terminalCommand) =>
             "시스템·편의 · 화면 끄기",
         SnippetActionType.TerminalCommand when TerminalCommandParameterRules.TryParseBluetoothAudioCommand(terminalCommand, out _, allowEmptyTarget: true) =>
@@ -78,7 +80,7 @@ public static class ExecutableActionTypeCatalog
 }
 
 /// <summary>
-/// Which top-level execution type panel (one of 6 unified categories) is shown for an action.
+/// Which top-level execution type panel is shown for an action.
 /// </summary>
 public enum ActionEditorPanel
 {
@@ -87,5 +89,6 @@ public enum ActionEditorPanel
     Media,
     SystemUtility,
     Terminal,
-    Android
+    Android,
+    Folder
 }

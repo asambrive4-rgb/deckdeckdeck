@@ -1,4 +1,4 @@
-// 역할: 프로그램에서 사용하는 데이터베이스 테이블 구조를 정의하고 데이터 읽기/쓰기를 연결합니다.
+// 역할: 프로그램에서 사용하는 데이터베이스 테이블과 다단계 스니펫 계층 구조를 정의하고 데이터 읽기/쓰기를 연결합니다.
 using DeckDeckDeck.App.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -35,9 +35,17 @@ public sealed class AppDbContext : DbContext
         modelBuilder.Entity<Snippet>(entity =>
         {
             entity.HasKey(snippet => snippet.Id);
-            entity.HasIndex(snippet => new { snippet.CategoryId, snippet.SlotKey }).IsUnique();
+            entity.HasIndex(snippet => new { snippet.CategoryId, snippet.SlotKey })
+                .IsUnique()
+                .HasFilter("ParentSnippetId IS NULL")
+                .HasDatabaseName("IX_Snippets_CategoryId_SlotKey_Root");
+            entity.HasIndex(snippet => new { snippet.ParentSnippetId, snippet.SlotKey })
+                .IsUnique()
+                .HasFilter("ParentSnippetId IS NOT NULL")
+                .HasDatabaseName("IX_Snippets_ParentSnippetId_SlotKey");
             entity.Property(snippet => snippet.Id).HasConversion<string>();
             entity.Property(snippet => snippet.CategoryId).HasConversion<string>();
+            entity.Property(snippet => snippet.ParentSnippetId).HasConversion<string>();
             entity.Property(snippet => snippet.SlotKey).HasConversion<string>().IsRequired();
             entity.Property(snippet => snippet.ActionType).HasConversion<string>().IsRequired();
             entity.Property(snippet => snippet.PasteShortcutMode).HasConversion<string>().IsRequired();
@@ -54,6 +62,10 @@ public sealed class AppDbContext : DbContext
             entity.HasOne(snippet => snippet.Category)
                 .WithMany(category => category.Snippets)
                 .HasForeignKey(snippet => snippet.CategoryId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(snippet => snippet.ParentSnippet)
+                .WithMany(parent => parent.ChildSnippets)
+                .HasForeignKey(snippet => snippet.ParentSnippetId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

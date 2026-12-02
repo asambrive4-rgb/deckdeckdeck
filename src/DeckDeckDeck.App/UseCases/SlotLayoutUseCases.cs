@@ -118,7 +118,7 @@ public sealed class MoveSnippetSlotUseCase
             return MoveSnippetSlotResult.NoOp();
         }
 
-        var snippets = _snippetRepository.GetByCategoryId(request.CategoryId);
+        var snippets = _snippetRepository.GetChildren(request.CategoryId, request.ParentSnippetId);
         var source = snippets.FirstOrDefault(snippet => snippet.SlotKey == request.SourceSlotKey);
         if (source is null)
         {
@@ -143,7 +143,10 @@ public sealed class MoveSnippetSlotUseCase
             && target.Id != source.Id
             && !request.OverwriteConfirmed)
         {
-            return MoveSnippetSlotResult.RequiresConfirmation(target.Title);
+            var descendantCount = target.ActionType == SnippetActionType.Folder
+                ? _snippetRepository.CountDescendants(target.Id)
+                : 0;
+            return MoveSnippetSlotResult.RequiresConfirmation(target.Title, descendantCount);
         }
 
         var sourceEnabled = SlotRules.IsEnabled(
@@ -196,7 +199,8 @@ public sealed record MoveSnippetSlotRequest(
     Guid CategoryId,
     SlotKey SourceSlotKey,
     SlotKey TargetSlotKey,
-    bool OverwriteConfirmed);
+    bool OverwriteConfirmed,
+    Guid? ParentSnippetId = null);
 
 public sealed record MoveSnippetSlotResult(
     bool Succeeded,
@@ -204,11 +208,18 @@ public sealed record MoveSnippetSlotResult(
     string? ErrorMessage = null,
     bool NeedsOverwriteConfirmation = false,
     string? ExistingTargetName = null,
-    bool IsNoOp = false)
+    bool IsNoOp = false,
+    int ExistingTargetDescendantCount = 0)
 {
     public static MoveSnippetSlotResult Success(Snippet snippet) => new(true, snippet);
     public static MoveSnippetSlotResult Failure(string errorMessage) => new(false, ErrorMessage: errorMessage);
-    public static MoveSnippetSlotResult RequiresConfirmation(string existingTargetName) =>
-        new(false, NeedsOverwriteConfirmation: true, ExistingTargetName: existingTargetName);
+    public static MoveSnippetSlotResult RequiresConfirmation(
+        string existingTargetName,
+        int existingTargetDescendantCount = 0) =>
+        new(
+            false,
+            NeedsOverwriteConfirmation: true,
+            ExistingTargetName: existingTargetName,
+            ExistingTargetDescendantCount: existingTargetDescendantCount);
     public static MoveSnippetSlotResult NoOp() => new(true, IsNoOp: true);
 }

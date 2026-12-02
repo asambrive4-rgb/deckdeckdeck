@@ -41,22 +41,26 @@ internal sealed class MainViewModelViewFactory
 
     public CategoryViewModel CreateCategory(
         Category category,
-        Action showHome,
+        Snippet? currentFolder,
+        Action back,
         Action showSettings,
         Action<Category, SlotKey, Snippet?> editSnippet,
+        Action<Category, Snippet> openFolder,
         Action<SlotKey, SlotKey> reorderSnippet)
     {
         return new CategoryViewModel(
             category,
-            _dependencies.LoadCategoryGridUseCase.Execute(category.Id),
+            _dependencies.LoadCategoryGridUseCase.Execute(category.Id, currentFolder?.Id),
             _dependencies.SlotGridViewModelFactory,
-            showHome,
+            back,
             showSettings,
             editSnippet,
             _executeSnippet,
             reorderSnippet,
             _dependencies.SlotTimerCoordinator,
-            _dependencies.AndroidRemoteInstallGateway);
+            _dependencies.AndroidRemoteInstallGateway,
+            currentFolder,
+            openFolder);
     }
 
     public CategoryEditViewModel CreateCategoryEditor(
@@ -86,6 +90,7 @@ internal sealed class MainViewModelViewFactory
 
     public SnippetEditViewModel CreateSnippetEditor(
         Category category,
+        Guid? parentSnippetId,
         SlotKey slotKey,
         Snippet? snippet,
         Action cancel,
@@ -97,7 +102,7 @@ internal sealed class MainViewModelViewFactory
             slotKey,
             snippet,
             _dependencies.LoadSnippetEditorStateUseCase.Execute(
-                new LoadSnippetEditorStateRequest(category.Id, slotKey, snippet?.Id)),
+                new LoadSnippetEditorStateRequest(category.Id, slotKey, snippet?.Id, parentSnippetId)),
             _dependencies.SaveSnippetUseCase,
             _dependencies.DeleteSnippetUseCase,
             _dependencies.TransferSnippetUseCase,
@@ -110,7 +115,12 @@ internal sealed class MainViewModelViewFactory
             _dependencies.Logger,
             _dependencies.SnippetImageResolver,
             _dependencies.StoredImagePathResolver,
-            _dependencies.AndroidRemoteInstallGateway);
+            _dependencies.AndroidRemoteInstallGateway,
+            parentSnippetId,
+            _dependencies.WebPageMetadataGateway,
+            _dependencies.ClipboardImageReader,
+            _dependencies.ExportSnippetPackageUseCase,
+            _dependencies.ImportSnippetPackageUseCase);
     }
 
     public SettingsViewModel CreateSettings(

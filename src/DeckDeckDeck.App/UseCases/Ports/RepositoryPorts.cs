@@ -40,13 +40,27 @@ public interface ISnippetRepository
 {
     IReadOnlyList<Snippet> GetByCategoryId(Guid categoryId);
 
+    IReadOnlyList<Snippet> GetChildren(Guid categoryId, Guid? parentSnippetId);
+
+    IReadOnlyList<Snippet> GetAllByCategoryId(Guid categoryId);
+
+    IReadOnlyList<Snippet> GetAll();
+
+    int CountDescendants(Guid snippetId);
+
     Snippet? GetById(Guid id);
 
-    Snippet Create(Guid categoryId, SlotKey slotKey, SnippetSaveData data);
+    Snippet Create(
+        Guid categoryId,
+        SlotKey slotKey,
+        SnippetSaveData data,
+        Guid? parentSnippetId = null);
 
     Snippet Update(Guid id, SnippetSaveData data);
 
-    ImageFileReference Delete(Guid id);
+    IReadOnlyList<ImageFileReference> Delete(Guid id);
+
+    IReadOnlyList<ImageFileReference> DeleteChildren(Guid parentSnippetId);
 
     SnippetTransferRepositoryResult CopyToSlot(
         Guid sourceId,
@@ -54,6 +68,28 @@ public interface ISnippetRepository
         Func<ImageFileReference, ImageFileReference> copyImageFiles);
 
     SnippetTransferRepositoryResult MoveToSlot(Guid sourceId, SlotKey targetSlotKey);
+
+    SnippetTransferRepositoryResult CopyToContainer(
+        Guid sourceId,
+        Guid targetCategoryId,
+        Guid? targetParentSnippetId,
+        SlotKey targetSlotKey,
+        Func<ImageFileReference, ImageFileReference> copyImageFiles);
+
+    SnippetTransferRepositoryResult MoveToContainer(
+        Guid sourceId,
+        Guid targetCategoryId,
+        Guid? targetParentSnippetId,
+        SlotKey targetSlotKey);
+
+    IReadOnlyList<Snippet> GetSubtree(Guid rootSnippetId);
+
+    SnippetImportRepositoryResult ImportSubtree(
+        Guid targetCategoryId,
+        Guid? targetParentSnippetId,
+        SlotKey targetSlotKey,
+        Snippet rootSnippet,
+        IReadOnlyList<Snippet> descendants);
 }
 
 public interface IHotkeyActionRepository

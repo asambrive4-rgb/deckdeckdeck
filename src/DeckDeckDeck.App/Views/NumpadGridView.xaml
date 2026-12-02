@@ -134,6 +134,34 @@
                                                    Text="{Binding DisplayText}" />
                                     </Viewbox>
                                 </Grid>
+
+                                <Border x:Name="FolderBadge"
+                                        Grid.RowSpan="2"
+                                        HorizontalAlignment="Right"
+                                        VerticalAlignment="Bottom"
+                                        Margin="0,0,0,0"
+                                        Padding="4,1"
+                                        CornerRadius="7"
+                                        BorderThickness="1.2"
+                                        BorderBrush="{StaticResource Deck.Brush.Line.Soft}"
+                                        Background="{StaticResource Deck.Brush.Background.SurfaceSoft}"
+                                        IsHitTestVisible="False"
+                                        Visibility="Collapsed">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Path Width="10"
+                                              Height="8.5"
+                                              Stretch="Uniform"
+                                              Data="{StaticResource Deck.Geometry.Folder}"
+                                              Fill="{StaticResource Deck.Brush.Text.Primary}"
+                                              VerticalAlignment="Center" />
+                                        <TextBlock Margin="3,0,0,0"
+                                                   FontSize="9.5"
+                                                   FontWeight="Bold"
+                                                   Foreground="{StaticResource Deck.Brush.Text.Primary}"
+                                                   Text="{Binding FolderChildCount}"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
                             </Grid>
                         </Button>
 
@@ -145,6 +173,9 @@
                             <Setter TargetName="ThumbnailFrame" Property="Visibility" Value="Visible" />
                             <Setter TargetName="DisplayTextContainer" Property="Visibility" Value="Collapsed" />
                             <Setter TargetName="HeaderTitleTextBlock" Property="Visibility" Value="Visible" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding IsFolderSlot}" Value="True">
+                            <Setter TargetName="FolderBadge" Property="Visibility" Value="Visible" />
                         </DataTrigger>
                         <MultiDataTrigger>
                             <MultiDataTrigger.Conditions>

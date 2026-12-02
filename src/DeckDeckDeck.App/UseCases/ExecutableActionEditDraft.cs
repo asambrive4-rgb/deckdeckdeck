@@ -209,6 +209,8 @@ public sealed class ExecutableActionEditDraft
 
     public void ActivateRemoteInstall() => SetActionType(SnippetActionType.RemoteInstall);
 
+    public void ActivateFolder() => SetActionType(SnippetActionType.Folder);
+
     public void SetLaunchPath(string launchPath)
     {
         LaunchPath = launchPath;

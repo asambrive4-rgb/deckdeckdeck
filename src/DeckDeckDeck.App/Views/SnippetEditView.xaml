@@ -1,7 +1,8 @@
 <UserControl x:Class="DeckDeckDeck.App.Views.SnippetEditView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:converters="clr-namespace:DeckDeckDeck.App.Views.Converters">
+             xmlns:converters="clr-namespace:DeckDeckDeck.App.Views.Converters"
+             PreviewKeyDown="OnPreviewKeyDown">
     <UserControl.Resources>
         <ResourceDictionary>
             <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
@@ -19,6 +20,7 @@
                       HorizontalScrollBarVisibility="Disabled">
             <Grid>
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -66,6 +68,12 @@
                                              IsChecked="{Binding IsAndroidAction, Mode=TwoWay}"
                                              Style="{StaticResource Deck.ActionTypeToggleStyle}" />
                             </UniformGrid>
+                            <RadioButton Margin="0,6,0,0"
+                                         MinHeight="36"
+                                         Content="폴더 (하위 스니펫 모음)"
+                                         GroupName="SnippetActionType"
+                                         IsChecked="{Binding IsFolderAction, Mode=TwoWay}"
+                                         Style="{StaticResource Deck.ActionTypeToggleStyle}" />
                         </StackPanel>
                     </StackPanel>
                 </Border>
@@ -172,6 +180,18 @@
                                            Text="열 웹페이지 주소" />
                                 <TextBox Style="{StaticResource Deck.TextBoxStyle}"
                                          Text="{Binding LaunchUrl, UpdateSourceTrigger=PropertyChanged}" />
+                                <WrapPanel Margin="0,8,0,-4">
+                                    <Button Margin="0,0,8,4"
+                                            Command="{Binding FetchWebPageMetadataCommand}"
+                                            Style="{StaticResource Deck.ImageActionButtonStyle}"
+                                            Content="{Binding FetchWebMetadataButtonText}" />
+                                </WrapPanel>
+                                <TextBlock Margin="0,4,0,0"
+                                           FontSize="11.5"
+                                           Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                                           Text="{Binding WebMetadataStatusMessage}"
+                                           TextWrapping="Wrap"
+                                           Visibility="{Binding HasWebMetadataStatusMessage, Converter={StaticResource BooleanToVisibilityConverter}}" />
                             </StackPanel>
                         </StackPanel>
 
@@ -828,6 +848,29 @@
                                        Text="신뢰하는 명령만 저장하고 실행하세요. 명령을 비우면 작업 폴더에서 셸만 엽니다. 관리자 권한 실행 시 Windows 확인창이 표시될 수 있습니다."
                                        TextWrapping="Wrap" />
                         </StackPanel>
+
+                        <!-- 7. 폴더 (하위 스니펫 모음) -->
+                        <StackPanel Style="{StaticResource Deck.FieldGroupStyle}"
+                                    Visibility="{Binding IsFolderAction, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                                       Text="하위 스니펫 폴더" />
+                            <TextBlock Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                                       Text="이 슬롯을 누르면 15개 하위 슬롯(폴더) 화면으로 들어갑니다. 폴더 안에는 웹 주소, 문구, 파일, 또 다른 폴더 등 모든 실행 항목을 넣을 수 있습니다."
+                                       TextWrapping="Wrap" />
+                            <Border Margin="0,10,0,0"
+                                    Padding="10,8"
+                                    CornerRadius="10"
+                                    BorderThickness="1"
+                                    BorderBrush="{StaticResource Deck.Brush.Line.Soft}"
+                                    Background="{StaticResource Deck.Brush.Background.SurfaceSoft}"
+                                    Visibility="{Binding HasExistingChildren, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                <TextBlock FontSize="12"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource Deck.Brush.Text.Primary}"
+                                           Text="{Binding FolderChildrenSummaryText}"
+                                           TextWrapping="Wrap" />
+                            </Border>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
 
@@ -893,6 +936,12 @@
                                             Style="{StaticResource Deck.ImageActionButtonStyle}"
                                             Content="이미지 선택" />
                                     <Button Margin="0,8,0,0"
+                                            Command="{Binding PasteImageFromClipboardCommand}"
+                                            Style="{StaticResource Deck.ImageActionButtonStyle}"
+                                            IsEnabled="{Binding CanPasteClipboardImage}"
+                                            ToolTip="브라우저에서 이미지를 복사한 뒤 붙여넣기 (Ctrl+V)"
+                                            Content="클립보드 붙여넣기" />
+                                    <Button Margin="0,8,0,0"
                                             Command="{Binding RemoveImageCommand}"
                                             Style="{StaticResource Deck.ImageActionButtonStyle}"
                                             Content="이미지 제거"
@@ -911,6 +960,16 @@
                     <StackPanel Style="{StaticResource Deck.FieldGroupStyle}">
                         <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
                                    Text="슬롯 복사/이동" />
+                        <StackPanel Margin="0,0,0,8"
+                                    Visibility="{Binding HasMultipleTransferContainers, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                                       FontSize="11.5"
+                                       Text="대상 위치" />
+                            <ComboBox ItemsSource="{Binding TransferTargetContainers}"
+                                      SelectedItem="{Binding SelectedTransferContainer}"
+                                      DisplayMemberPath="Label"
+                                      Style="{StaticResource Deck.ComboBoxStyle}" />
+                        </StackPanel>
                         <ComboBox ItemsSource="{Binding TransferTargetSlots}"
                                   SelectedItem="{Binding SelectedTransferTarget}"
                                   DisplayMemberPath="Label"
@@ -933,7 +992,39 @@
                     </StackPanel>
                 </Border>
 
-                <TextBlock Grid.Row="4"
+                <!-- 카드 5: 다른 PC로 옮기기 (내보내기 / 가져오기) -->
+                <Border Grid.Row="4"
+                        Style="{StaticResource Deck.InfoPanelBorderStyle}"
+                        Margin="0,0,0,12">
+                    <StackPanel Style="{StaticResource Deck.FieldGroupStyle}">
+                        <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                                   Text="다른 PC로 옮기기 (내보내기 / 가져오기)" />
+                        <TextBlock Margin="0,0,0,8"
+                                   FontSize="11.5"
+                                   Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                                   Text="현재 슬롯(폴더인 경우 하위 항목과 이미지 전체 포함)을 .zip 파일로 내보내거나, 내보낸 파일을 이 슬롯으로 가져옵니다."
+                                   TextWrapping="Wrap" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0"
+                                    Command="{Binding ExportSnippetPackageCommand}"
+                                    IsEnabled="{Binding CanExportPackage}"
+                                    Style="{StaticResource Deck.ImageActionButtonStyle}"
+                                    Content="이 슬롯 내보내기 (.zip)" />
+                            <Button Grid.Column="2"
+                                    Command="{Binding ImportSnippetPackageCommand}"
+                                    IsEnabled="{Binding CanImportPackage}"
+                                    Style="{StaticResource Deck.ImageActionButtonStyle}"
+                                    Content="파일에서 가져오기 (.zip)" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <TextBlock Grid.Row="5"
                            Margin="0,4,0,0"
                            Style="{StaticResource Deck.ErrorTextStyle}"
                            Text="{Binding ErrorMessage}"

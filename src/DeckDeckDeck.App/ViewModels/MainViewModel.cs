@@ -516,7 +516,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         if (!bypassCache
             && CurrentViewModel is CategoryViewModel categoryViewModel
-            && categoryViewModel.CategoryId == category.Id)
+            && categoryViewModel.CategoryId == category.Id
+            && categoryViewModel.ParentSnippetId is null)
         {
             return;
         }

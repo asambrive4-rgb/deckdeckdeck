@@ -1,4 +1,4 @@
-// 역할: 슬롯에 지정할 텍스트 스니펫을 저장, 삭제하거나 다른 슬롯으로 복사/이동하는 업무 흐름을 처리합니다.
+// 역할: 슬롯과 다단계 폴더에 지정할 스니펫을 저장, 삭제하거나 같은·다른 폴더/카테고리로 복사/이동하는 업무 흐름을 처리합니다.
 using DeckDeckDeck.App.Domain;
 using DeckDeckDeck.App.Models;
 using DeckDeckDeck.App.UseCases.Ports;
@@ -8,17 +8,20 @@ namespace DeckDeckDeck.App.UseCases;
 public sealed class SaveSnippetUseCase
 {
     private readonly IAutoBackupRequester? _autoBackupRequester;
+    private readonly IImageFileRepository? _imageFileManager;
     private readonly ISettingsRepository? _settingsStore;
     private readonly ISnippetRepository _snippetRepository;
 
     public SaveSnippetUseCase(
         ISnippetRepository snippetRepository,
         ISettingsRepository? settingsStore = null,
-        IAutoBackupRequester? autoBackupRequester = null)
+        IAutoBackupRequester? autoBackupRequester = null,
+        IImageFileRepository? imageFileManager = null)
     {
         _snippetRepository = snippetRepository;
         _settingsStore = settingsStore;
         _autoBackupRequester = autoBackupRequester;
+        _imageFileManager = imageFileManager;
     }
 
     public SaveSnippetResult Execute(SaveSnippetRequest request) =>
@@ -61,6 +64,28 @@ public sealed class SaveSnippetUseCase
             return SaveSnippetResult.Failure(validation.ErrorMessage!);
         }
 
+        var targetSnippetId = request.SnippetId
+            ?? _snippetRepository
+                .GetChildren(request.CategoryId, request.ParentSnippetId)
+                .FirstOrDefault(s => s.SlotKey == request.SlotKey)?.Id;
+
+        IReadOnlyList<ImageFileReference> deletedChildImages = [];
+        if (targetSnippetId is { } existingId)
+        {
+            var existingSnippet = _snippetRepository.GetById(existingId);
+            if (existingSnippet is { ActionType: SnippetActionType.Folder }
+                && data.ActionType != SnippetActionType.Folder
+                && _snippetRepository.CountDescendants(existingId) > 0)
+            {
+                if (!request.ConfirmDeleteChildren)
+                {
+                    return SaveSnippetResult.Failure("폴더를 다른 실행 타입으로 변경하려면 하위 항목 삭제를 확인해 주세요.");
+                }
+
+                deletedChildImages = _snippetRepository.DeleteChildren(existingId);
+            }
+        }
+
         var slotSaveResult = SaveSlotEnabled(request);
         if (!slotSaveResult.Succeeded)
         {
@@ -87,14 +112,17 @@ public sealed class SaveSnippetUseCase
         })
             .NormalizeForStorage();
 
-        var targetSnippetId = request.SnippetId
-            ?? _snippetRepository
-                .GetByCategoryId(request.CategoryId)
-                .FirstOrDefault(s => s.SlotKey == request.SlotKey)?.Id;
-
         var snippet = targetSnippetId is { } id
             ? _snippetRepository.Update(id, saveData)
-            : _snippetRepository.Create(request.CategoryId, request.SlotKey, saveData);
+            : _snippetRepository.Create(request.CategoryId, request.SlotKey, saveData, request.ParentSnippetId);
+
+        if (_imageFileManager is not null)
+        {
+            foreach (var imageFile in deletedChildImages)
+            {
+                _imageFileManager.DeleteImageFiles(imageFile);
+            }
+        }
 
         if (requestAutoBackup)
         {
@@ -162,7 +190,14 @@ public sealed class DeleteSnippetUseCase
     public void Execute(Guid snippetId)
     {
         var deletedImageFiles = _snippetRepository.Delete(snippetId);
-        _imageFileManager?.DeleteImageFiles(deletedImageFiles);
+        if (_imageFileManager is not null)
+        {
+            foreach (var imageFile in deletedImageFiles)
+            {
+                _imageFileManager.DeleteImageFiles(imageFile);
+            }
+        }
+
         _autoBackupRequester?.RequestAutoBackup();
     }
 }
@@ -199,14 +234,36 @@ public sealed class TransferSnippetUseCase
                 "저장된 실행 항목만 복사하거나 이동할 수 있습니다.");
         }
 
+        var targetCategoryId = request.HasExplicitTargetContainer
+            ? (request.TargetCategoryId ?? request.CategoryId)
+            : request.CategoryId;
+        var targetParentSnippetId = request.HasExplicitTargetContainer
+            ? request.TargetParentSnippetId
+            : request.ParentSnippetId;
+
+        if (targetCategoryId == request.CategoryId
+            && targetParentSnippetId == request.ParentSnippetId
+            && request.TargetSlotKey == request.SourceSlotKey)
+        {
+            return TransferSnippetResult.Failure("같은 위치의 같은 슬롯으로는 복사하거나 이동할 수 없습니다.");
+        }
+
+        if (targetParentSnippetId.HasValue && IsSelfOrDescendant(request.SnippetId.Value, targetParentSnippetId.Value))
+        {
+            return TransferSnippetResult.Failure("폴더를 자기 자신이나 하위 폴더 안으로 옮길 수 없습니다.");
+        }
+
         var targetSnippet = _snippetRepository
-            .GetByCategoryId(request.CategoryId)
+            .GetChildren(targetCategoryId, targetParentSnippetId)
             .FirstOrDefault(snippet => snippet.SlotKey == request.TargetSlotKey);
         if (targetSnippet is not null
             && targetSnippet.Id != request.SnippetId.Value
             && !request.OverwriteConfirmed)
         {
-            return TransferSnippetResult.RequiresConfirmation(targetSnippet.Title);
+            var descendantCount = targetSnippet.ActionType == SnippetActionType.Folder
+                ? _snippetRepository.CountDescendants(targetSnippet.Id)
+                : 0;
+            return TransferSnippetResult.RequiresConfirmation(targetSnippet.Title, descendantCount);
         }
 
         var saveResult = _saveSnippetUseCase.Execute(request.SaveRequest, requestAutoBackup: false);
@@ -216,22 +273,44 @@ public sealed class TransferSnippetUseCase
         }
 
         var transferredSnippet = request.Operation == SnippetTransferOperation.Copy
-            ? CopySnippet(request)
-            : MoveSnippet(request);
+            ? CopySnippet(request, targetCategoryId, targetParentSnippetId)
+            : MoveSnippet(request, targetCategoryId, targetParentSnippetId);
 
         _autoBackupRequester?.RequestAutoBackup();
         return TransferSnippetResult.Success(transferredSnippet, saveResult.NormalizedLaunchUrl);
     }
 
-    private Snippet CopySnippet(TransferSnippetRequest request)
+    private bool IsSelfOrDescendant(Guid sourceId, Guid candidateParentId)
+    {
+        var currentId = (Guid?)candidateParentId;
+        var visited = new HashSet<Guid>();
+        while (currentId.HasValue && visited.Add(currentId.Value))
+        {
+            if (currentId.Value == sourceId)
+            {
+                return true;
+            }
+
+            currentId = _snippetRepository.GetById(currentId.Value)?.ParentSnippetId;
+        }
+
+        return false;
+    }
+
+    private Snippet CopySnippet(
+        TransferSnippetRequest request,
+        Guid targetCategoryId,
+        Guid? targetParentSnippetId)
     {
         var createdImageFiles = new List<ImageFileReference>();
         SnippetTransferRepositoryResult result;
 
         try
         {
-            result = _snippetRepository.CopyToSlot(
+            result = _snippetRepository.CopyToContainer(
                 request.SnippetId!.Value,
+                targetCategoryId,
+                targetParentSnippetId,
                 request.TargetSlotKey,
                 imageFiles => CopyImageFiles(imageFiles, createdImageFiles));
         }
@@ -252,9 +331,16 @@ public sealed class TransferSnippetUseCase
         }
     }
 
-    private Snippet MoveSnippet(TransferSnippetRequest request)
+    private Snippet MoveSnippet(
+        TransferSnippetRequest request,
+        Guid targetCategoryId,
+        Guid? targetParentSnippetId)
     {
-        var result = _snippetRepository.MoveToSlot(request.SnippetId!.Value, request.TargetSlotKey);
+        var result = _snippetRepository.MoveToContainer(
+            request.SnippetId!.Value,
+            targetCategoryId,
+            targetParentSnippetId,
+            request.TargetSlotKey);
 
         try
         {
@@ -302,7 +388,9 @@ public sealed record SaveSnippetRequest(
     Guid? SnippetId,
     bool IsSlotEnabled,
     bool OriginalIsSlotEnabled,
-    SnippetSaveData Data);
+    SnippetSaveData Data,
+    Guid? ParentSnippetId = null,
+    bool ConfirmDeleteChildren = false);
 
 public sealed record SaveSnippetResult(
     bool Succeeded,
@@ -333,7 +421,11 @@ public sealed record TransferSnippetRequest(
     bool SourceSlotEnabled,
     SnippetTransferOperation Operation,
     SaveSnippetRequest SaveRequest,
-    bool OverwriteConfirmed);
+    bool OverwriteConfirmed,
+    Guid? ParentSnippetId = null,
+    Guid? TargetCategoryId = null,
+    Guid? TargetParentSnippetId = null,
+    bool HasExplicitTargetContainer = false);
 
 public sealed record TransferSnippetResult(
     bool Succeeded,
@@ -341,7 +433,8 @@ public sealed record TransferSnippetResult(
     string? ErrorMessage = null,
     bool NeedsOverwriteConfirmation = false,
     string? ExistingTargetTitle = null,
-    string? NormalizedLaunchUrl = null)
+    string? NormalizedLaunchUrl = null,
+    int ExistingTargetDescendantCount = 0)
 {
     public static TransferSnippetResult Success(Snippet snippet, string? normalizedLaunchUrl) =>
         new(true, snippet, NormalizedLaunchUrl: normalizedLaunchUrl);
@@ -349,7 +442,13 @@ public sealed record TransferSnippetResult(
     public static TransferSnippetResult Failure(string errorMessage) =>
         new(false, ErrorMessage: errorMessage);
 
-    public static TransferSnippetResult RequiresConfirmation(string existingTargetTitle) =>
-        new(false, NeedsOverwriteConfirmation: true, ExistingTargetTitle: existingTargetTitle);
+    public static TransferSnippetResult RequiresConfirmation(
+        string existingTargetTitle,
+        int existingTargetDescendantCount = 0) =>
+        new(
+            false,
+            NeedsOverwriteConfirmation: true,
+            ExistingTargetTitle: existingTargetTitle,
+            ExistingTargetDescendantCount: existingTargetDescendantCount);
 }
 

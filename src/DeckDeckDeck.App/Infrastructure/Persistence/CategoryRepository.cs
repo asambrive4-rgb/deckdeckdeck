@@ -158,41 +158,26 @@ public sealed class CategoryRepository : ICategoryRepository
             UpdatedAt = now
         };
 
-        foreach (var sourceSnippet in source.Snippets.OrderBy(snippet => snippet.SlotKey.GetSortOrder()))
+        var orderedSourceSnippets = OrderSnippetsTopDown(source.Snippets);
+        var idMap = orderedSourceSnippets.ToDictionary(snippet => snippet.Id, _ => Guid.NewGuid());
+
+        foreach (var sourceSnippet in orderedSourceSnippets)
         {
             var snippetImageFiles = copyImageFiles(new ImageFileSet(
                 sourceSnippet.ImagePath,
                 sourceSnippet.ThumbnailPath));
-            copiedCategory.Snippets.Add(new Snippet
-            {
-                Id = Guid.NewGuid(),
-                CategoryId = copiedCategory.Id,
-                SlotKey = sourceSnippet.SlotKey,
-                Title = sourceSnippet.Title,
-                Content = sourceSnippet.Content,
-                ActionType = sourceSnippet.ActionType,
-                PasteShortcutMode = sourceSnippet.PasteShortcutMode,
-                LaunchPath = sourceSnippet.LaunchPath,
-                LaunchUrl = sourceSnippet.LaunchUrl,
-                MediaProvider = sourceSnippet.MediaProvider,
-                MediaCommand = sourceSnippet.MediaCommand,
-                TerminalCommand = sourceSnippet.TerminalCommand,
-                TerminalShell = sourceSnippet.TerminalShell,
-                OpenTerminalWindow = sourceSnippet.OpenTerminalWindow,
-                TerminalWorkingDirectory = sourceSnippet.TerminalWorkingDirectory,
-                AdbDeviceIp = sourceSnippet.AdbDeviceIp,
-                RunAsAdministrator = sourceSnippet.RunAsAdministrator,
-                SlotImageMode = sourceSnippet.SlotImageMode,
-                Description = sourceSnippet.Description,
-                ImagePath = snippetImageFiles.ImagePath,
-                ThumbnailPath = snippetImageFiles.ThumbnailPath,
-                AutoIconPath = sourceSnippet.AutoIconPath,
-                AutoIconSourcePath = sourceSnippet.AutoIconSourcePath,
-                AutoIconSourceLastWriteTimeUtc = sourceSnippet.AutoIconSourceLastWriteTimeUtc,
-                AutoIconSourceLength = sourceSnippet.AutoIconSourceLength,
-                CreatedAt = now,
-                UpdatedAt = now
-            });
+            var copiedParentId = sourceSnippet.ParentSnippetId is { } parentId
+                && idMap.TryGetValue(parentId, out var mappedParentId)
+                ? mappedParentId
+                : (Guid?)null;
+            copiedCategory.Snippets.Add(SnippetRepository.CloneSnippet(
+                sourceSnippet,
+                idMap[sourceSnippet.Id],
+                copiedCategory.Id,
+                copiedParentId,
+                sourceSnippet.SlotKey,
+                snippetImageFiles,
+                now));
         }
 
         dbContext.Categories.Add(copiedCategory);
@@ -221,6 +206,29 @@ public sealed class CategoryRepository : ICategoryRepository
         transaction.Commit();
 
         return new CategoryTransferResult(source, overwrittenImageFiles);
+    }
+
+    private static List<Snippet> OrderSnippetsTopDown(IReadOnlyList<Snippet> snippets)
+    {
+        var roots = snippets
+            .Where(item => !item.ParentSnippetId.HasValue)
+            .OrderBy(item => item.SlotKey.GetSortOrder())
+            .ToList();
+
+        var ordered = new List<Snippet>(snippets.Count);
+        var seen = new HashSet<Guid>();
+        foreach (var root in roots)
+        {
+            foreach (var item in SnippetRepository.CollectSubtree(snippets, root.Id))
+            {
+                if (seen.Add(item.Id))
+                {
+                    ordered.Add(item);
+                }
+            }
+        }
+
+        return ordered;
     }
 
     private static IReadOnlyList<ImageFileSet> RemoveCategoryInSlot(AppDbContext dbContext, SlotKey slotKey)

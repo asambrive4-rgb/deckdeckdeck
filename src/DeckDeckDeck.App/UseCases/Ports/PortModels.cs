@@ -196,3 +196,59 @@ public sealed record RemoteInstallProjectPromptRequest(
 public sealed record RemoteInstallProjectSelection(
     string ProjectPath,
     string ModuleName);
+
+public enum WebPageMetadataFetchStatus
+{
+    Succeeded,
+    TitleOnly,
+    Blocked,
+    Failed
+}
+
+public sealed record WebPageMetadataFetchResult(
+    WebPageMetadataFetchStatus Status,
+    string? Title = null,
+    string? TempImagePath = null,
+    string? Message = null);
+
+public sealed record SnippetPackageNode(
+    SlotKey SlotKey,
+    string Title,
+    string Content,
+    string? Description,
+    SnippetActionType ActionType,
+    PasteShortcutMode PasteShortcutMode,
+    string? LaunchPath,
+    FileActionMode FileActionMode,
+    string? LaunchUrl,
+    SnippetMediaProvider? MediaProvider,
+    SnippetMediaCommand? MediaCommand,
+    string? TerminalCommand,
+    SnippetTerminalShell? TerminalShell,
+    bool OpenTerminalWindow,
+    string? TerminalWorkingDirectory,
+    string? AdbDeviceIp,
+    bool RunAsAdministrator,
+    string? RemoteInstallProjectPath,
+    string? RemoteInstallModule,
+    RemoteInstallDeviceKind? RemoteInstallDeviceKind,
+    string? RemoteInstallTargetDevice,
+    bool RemoteInstallLaunchAfterInstall,
+    bool RemoteInstallPromptProject,
+    SlotImageMode SlotImageMode,
+    string? TempImagePath,
+    IReadOnlyList<SnippetPackageNode> Children);
+
+public sealed record SnippetPackageExportGatewayResult(
+    bool Succeeded,
+    string? ErrorMessage = null);
+
+public sealed record SnippetPackageReadGatewayResult(
+    bool Succeeded,
+    SnippetPackageNode? Root = null,
+    string? TempExtractDirectory = null,
+    string? ErrorMessage = null);
+
+public sealed record SnippetImportRepositoryResult(
+    Snippet ImportedRoot,
+    IReadOnlyList<ImageFileReference> OverwrittenImageFiles);

@@ -200,6 +200,33 @@ public class DialogAdapter : IDialogAdapter
         return dialog.ShowDialog() == true ? dialog.FileName : null;
     }
 
+    public virtual string? SelectSnippetExportZipPath(string defaultFileName)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "스니펫/폴더 내보내기",
+            Filter = "DeckDeckDeck 스니펫 패키지 (*.zip)|*.zip",
+            DefaultExt = ".zip",
+            FileName = defaultFileName,
+            OverwritePrompt = true
+        };
+
+        return dialog.ShowDialog() == true ? dialog.FileName : null;
+    }
+
+    public virtual string? SelectSnippetImportZipFile()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "스니펫/폴더 가져오기",
+            Filter = "DeckDeckDeck 스니펫 패키지 (*.zip)|*.zip|모든 파일 (*.*)|*.*",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+
+        return dialog.ShowDialog() == true ? dialog.FileName : null;
+    }
+
     public virtual InstalledAppSelection? SelectInstalledApp()
     {
         if (Application.Current?.Dispatcher is { } dispatcher && !dispatcher.CheckAccess())

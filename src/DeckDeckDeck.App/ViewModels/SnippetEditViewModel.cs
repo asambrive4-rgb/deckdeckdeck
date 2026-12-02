@@ -1,4 +1,4 @@
-// 역할: 텍스트 스니펫 및 동작(URL, 파일, 앱, 미디어, 블루투스, Android 원격설치 등) 편집 화면의 입력 필드와 프리셋 설정을 관리하는 화면 모델입니다.
+// 역할: 텍스트 스니펫 및 동작(URL, 파일, 앱, 미디어, 블루투스, Android 원격설치, 폴더 등) 편집 화면의 입력 필드와 웹 프로필 사진·이름 자동 불러오기를 관리하는 화면 모델입니다.
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
@@ -17,14 +17,21 @@ public sealed class SnippetEditViewModel : ObservableObject
     private readonly Action _afterDelete;
     private readonly Action<Snippet> _afterSave;
     private readonly Action _cancel;
+    private readonly IClipboardImageReader? _clipboardImageReader;
     private readonly DeleteSnippetUseCase _deleteSnippetUseCase;
     private readonly IDialogAdapter _dialogService;
     private readonly ExecutableActionEditDraft _draft;
+    private readonly ExportSnippetPackageUseCase? _exportSnippetPackageUseCase;
+    private readonly ImportSnippetPackageUseCase? _importSnippetPackageUseCase;
     private readonly IAppLogger? _loggingService;
     private readonly IAndroidRemoteInstallGateway? _androidRemoteInstallGateway;
+    private readonly IWebPageMetadataGateway? _webPageMetadataGateway;
     private readonly string? _defaultRemoteInstallProjectPath;
     private readonly bool _isSpotifyConnected;
     private bool _originalIsSlotEnabled;
+    private readonly SnippetActionType _originalActionType;
+    private readonly int _existingDescendantCount;
+    private readonly Guid? _parentSnippetId;
     private readonly SaveSnippetUseCase _saveSnippetUseCase;
     private readonly Guid? _snippetId;
     private readonly Action<string> _showStatus;
@@ -42,7 +49,14 @@ public sealed class SnippetEditViewModel : ObservableObject
     private bool _hasAutoFilledDescription;
     private bool _isSlotEnabled;
     private IReadOnlyList<SnippetMediaCommandOption> _mediaCommandOptions;
+    private SnippetTransferTargetContainer? _selectedTransferContainer;
+    private IReadOnlyList<SnippetTransferTargetSlot> _transferTargetSlots;
     private SnippetTransferTargetSlot? _selectedTransferTarget;
+    private CancellationTokenSource? _webMetadataCts;
+    private bool _isFetchingWebMetadata;
+    private string _webMetadataStatusMessage = string.Empty;
+    private string? _lastFetchedWebUrl;
+    private bool _hasAutoFetchedWebImage;
 
     public SnippetEditViewModel(
         Category category,
@@ -61,19 +75,31 @@ public sealed class SnippetEditViewModel : ObservableObject
         IAppLogger? loggingService = null,
         ISnippetImageResolver? snippetImageService = null,
         IStoredImagePathResolver? storedImagePathResolver = null,
-        IAndroidRemoteInstallGateway? androidRemoteInstallGateway = null)
+        IAndroidRemoteInstallGateway? androidRemoteInstallGateway = null,
+        Guid? parentSnippetId = null,
+        IWebPageMetadataGateway? webPageMetadataGateway = null,
+        IClipboardImageReader? clipboardImageReader = null,
+        ExportSnippetPackageUseCase? exportSnippetPackageUseCase = null,
+        ImportSnippetPackageUseCase? importSnippetPackageUseCase = null)
     {
         CategoryId = category.Id;
         CategoryName = category.Name;
         SlotKey = slotKey;
         KeyText = slotKey.GetDisplayText();
         _snippetId = snippet?.Id;
+        _parentSnippetId = parentSnippetId ?? snippet?.ParentSnippetId;
+        _originalActionType = snippet?.ActionType ?? SnippetActionType.PasteText;
+        _existingDescendantCount = editorState.ExistingDescendantCount;
         _saveSnippetUseCase = saveSnippetUseCase;
         _deleteSnippetUseCase = deleteSnippetUseCase;
         _transferSnippetUseCase = transferSnippetUseCase;
         _dialogService = dialogService;
         _loggingService = loggingService;
         _androidRemoteInstallGateway = androidRemoteInstallGateway;
+        _webPageMetadataGateway = webPageMetadataGateway;
+        _clipboardImageReader = clipboardImageReader;
+        _exportSnippetPackageUseCase = exportSnippetPackageUseCase;
+        _importSnippetPackageUseCase = importSnippetPackageUseCase;
         _defaultRemoteInstallProjectPath = editorState.DefaultRemoteInstallProjectPath;
         CategoryAdbIpHints = editorState.AdbSlotIpHints ?? [];
         _cancel = cancel;
@@ -89,13 +115,20 @@ public sealed class SnippetEditViewModel : ObservableObject
         {
             _draft.RemoteInstallDeviceKind = RemoteInstallRules.GetDefaultDeviceKindForSlot(slotKey);
         }
+        else if (snippet.ActionType == SnippetActionType.LaunchUrl
+            && UrlRules.TryNormalize(snippet.LaunchUrl, out var existingNormalizedUrl))
+        {
+            _lastFetchedWebUrl = existingNormalizedUrl;
+        }
         _isSpotifyConnected = editorState.SpotifyConnection.IsConnected;
 
         _mediaCommandOptions = SnippetMediaCommandOption.ForProvider(_draft.MediaProvider);
-        TransferTargetSlots = SlotEditCommon.BuildTransferTargetSlots(editorState.TransferTargets)
-            .Select(t => new SnippetTransferTargetSlot(t.SlotKey, t.Label))
-            .ToList();
-        _selectedTransferTarget = TransferTargetSlots.FirstOrDefault();
+        TransferTargetContainers = BuildTransferContainers(category.Id, category.Name, _parentSnippetId, editorState);
+        _selectedTransferContainer = TransferTargetContainers
+            .FirstOrDefault(container => container.CategoryId == CategoryId && container.ParentSnippetId == _parentSnippetId)
+            ?? TransferTargetContainers.FirstOrDefault();
+        _transferTargetSlots = _selectedTransferContainer?.Slots ?? [];
+        _selectedTransferTarget = _transferTargetSlots.FirstOrDefault();
         _originalIsSlotEnabled = editorState.IsSlotEnabled;
         _isSlotEnabled = _originalIsSlotEnabled;
 
@@ -104,8 +137,14 @@ public sealed class SnippetEditViewModel : ObservableObject
         DeleteCommand = new RelayCommand(Delete);
         CopySnippetCommand = new RelayCommand(CopySnippet);
         MoveSnippetCommand = new RelayCommand(MoveSnippet);
+        ExportSnippetPackageCommand = new RelayCommand(ExportSnippetPackage, () => CanExportPackage);
+        ImportSnippetPackageCommand = new RelayCommand(ImportSnippetPackage, () => CanImportPackage);
         ChooseImageCommand = new RelayCommand(ChooseImage);
         RemoveImageCommand = new RelayCommand(RemoveImage);
+        PasteImageFromClipboardCommand = new RelayCommand(PasteImageFromClipboard);
+        FetchWebPageMetadataCommand = new RelayCommand(
+            () => _ = FetchWebPageMetadataAsync(isManual: true),
+            () => !IsFetchingWebMetadata);
         ChooseLaunchFileCommand = new RelayCommand(ChooseLaunchFile);
         ChooseLaunchFolderCommand = new RelayCommand(ChooseLaunchFolder);
         ChooseInstalledAppCommand = new RelayCommand(ChooseInstalledApp);
@@ -150,8 +189,37 @@ public sealed class SnippetEditViewModel : ObservableObject
     public bool IsExisting => _snippetId.HasValue;
     public bool CanDelete => IsExisting;
     public bool CanTransfer => IsExisting;
+    public bool CanExportPackage => IsExisting && _exportSnippetPackageUseCase is not null;
+    public bool CanImportPackage => _importSnippetPackageUseCase is not null;
 
-    public IReadOnlyList<SnippetTransferTargetSlot> TransferTargetSlots { get; }
+    public ICommand ExportSnippetPackageCommand { get; }
+    public ICommand ImportSnippetPackageCommand { get; }
+
+    public IReadOnlyList<SnippetTransferTargetContainer> TransferTargetContainers { get; }
+
+    public bool HasMultipleTransferContainers => TransferTargetContainers.Count > 1;
+
+    public SnippetTransferTargetContainer? SelectedTransferContainer
+    {
+        get => _selectedTransferContainer;
+        set
+        {
+            if (!SetProperty(ref _selectedTransferContainer, value))
+            {
+                return;
+            }
+
+            TransferTargetSlots = value?.Slots ?? [];
+            SelectedTransferTarget = TransferTargetSlots.FirstOrDefault();
+        }
+    }
+
+    public IReadOnlyList<SnippetTransferTargetSlot> TransferTargetSlots
+    {
+        get => _transferTargetSlots;
+        private set => SetProperty(ref _transferTargetSlots, value);
+    }
+
     public IReadOnlyList<SnippetMediaProviderOption> MediaProviderOptions => SnippetMediaProviderOption.All;
     public IReadOnlyList<PasteShortcutModeOption> PasteShortcutModeOptions => PasteShortcutModeOption.All;
     public IReadOnlyList<TerminalShellOption> TerminalShellOptions => TerminalShellOption.All;
@@ -244,6 +312,16 @@ public sealed class SnippetEditViewModel : ObservableObject
         set { if (value && !IsAndroidAction) ActivateAdbConnectMode(); }
     }
 
+    public bool IsFolderAction
+    {
+        get => EditorPanel == ActionEditorPanel.Folder;
+        set { if (value && !IsFolderAction) ActivateFolderMode(); }
+    }
+
+    public int ExistingDescendantCount => _existingDescendantCount;
+    public bool HasExistingChildren => _existingDescendantCount > 0;
+    public string FolderChildrenSummaryText => $"현재 하위 항목 {_existingDescendantCount}개가 들어 있습니다.";
+
     public string LaunchPath
     {
         get => _draft.LaunchPath;
@@ -310,8 +388,53 @@ public sealed class SnippetEditViewModel : ObservableObject
     public string LaunchUrl
     {
         get => _draft.LaunchUrl;
-        set => SetDraftValue(_draft.LaunchUrl, value, static (draft, v) => draft.SetLaunchUrl(v));
+        set
+        {
+            if (SetDraftValue(_draft.LaunchUrl, value, static (draft, v) => draft.SetLaunchUrl(v)))
+            {
+                ScheduleAutoFetchWebMetadata(value);
+            }
+        }
     }
+
+    public bool IsFetchingWebMetadata
+    {
+        get => _isFetchingWebMetadata;
+        private set
+        {
+            if (SetProperty(ref _isFetchingWebMetadata, value))
+            {
+                OnPropertyChanged(nameof(FetchWebMetadataButtonText));
+                OnPropertyChanged(nameof(CanFetchWebMetadata));
+                FetchWebPageMetadataCommand.NotifyCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool CanFetchWebMetadata => !IsFetchingWebMetadata;
+
+    public string FetchWebMetadataButtonText =>
+        IsFetchingWebMetadata ? "불러오는 중..." : "프로필 사진·이름 가져오기";
+
+    public string WebMetadataStatusMessage
+    {
+        get => _webMetadataStatusMessage;
+        private set
+        {
+            if (SetProperty(ref _webMetadataStatusMessage, value))
+            {
+                OnPropertyChanged(nameof(HasWebMetadataStatusMessage));
+            }
+        }
+    }
+
+    public bool HasWebMetadataStatusMessage => !string.IsNullOrWhiteSpace(WebMetadataStatusMessage);
+
+    public bool CanPasteClipboardImage => _clipboardImageReader is not null && _draft.CanStoreImages;
+
+    public IRelayCommand FetchWebPageMetadataCommand { get; }
+
+    public ICommand PasteImageFromClipboardCommand { get; }
 
     public SnippetMediaProvider SelectedMediaProvider
     {
@@ -714,10 +837,27 @@ public sealed class SnippetEditViewModel : ObservableObject
 
     private void Save()
     {
+        CancelWebMetadataFetch();
+
+        var confirmDeleteChildren = false;
+        if (_originalActionType == SnippetActionType.Folder
+            && ActionType != SnippetActionType.Folder
+            && HasExistingChildren)
+        {
+            if (!_dialogService.Confirm(
+                "폴더 유형 변경",
+                $"폴더를 다른 실행 타입으로 변경하면 폴더 안의 하위 항목 {ExistingDescendantCount}개가 모두 삭제됩니다.\n계속 저장할까요?"))
+            {
+                return;
+            }
+
+            confirmDeleteChildren = true;
+        }
+
         var autoIcon = _draft.PrepareAutoIconForSave();
         NotifyImageChanged();
 
-        var result = _saveSnippetUseCase.Execute(BuildSaveRequest(autoIcon));
+        var result = _saveSnippetUseCase.Execute(BuildSaveRequest(autoIcon, confirmDeleteChildren));
         if (!result.Succeeded)
         {
             ErrorMessage = result.ErrorMessage ?? string.Empty;
@@ -746,11 +886,20 @@ public sealed class SnippetEditViewModel : ObservableObject
         _afterSave(snippet);
     }
 
-    private SaveSnippetRequest BuildSaveRequest(AutoIconCacheEntry? autoIcon) =>
-        new(CategoryId, SlotKey, _snippetId, IsSlotEnabled, _originalIsSlotEnabled, _draft.ToSnippetSaveData(autoIcon));
+    private SaveSnippetRequest BuildSaveRequest(AutoIconCacheEntry? autoIcon, bool confirmDeleteChildren = false) =>
+        new(
+            CategoryId,
+            SlotKey,
+            _snippetId,
+            IsSlotEnabled,
+            _originalIsSlotEnabled,
+            _draft.ToSnippetSaveData(autoIcon),
+            _parentSnippetId,
+            confirmDeleteChildren);
 
     private void Cancel()
     {
+        CancelWebMetadataFetch();
         _draft.DeleteCurrentUnsavedImage();
         _cancel();
     }
@@ -758,8 +907,12 @@ public sealed class SnippetEditViewModel : ObservableObject
     private void Delete()
     {
         if (!_snippetId.HasValue) return;
-        if (!_dialogService.Confirm("실행 항목 삭제", "이 실행 항목을 삭제할까요?")) return;
+        var confirmMessage = HasExistingChildren
+            ? $"이 폴더와 안의 하위 항목 {ExistingDescendantCount}개가 모두 삭제됩니다.\n정말 삭제할까요?"
+            : "이 실행 항목을 삭제할까요?";
+        if (!_dialogService.Confirm("실행 항목 삭제", confirmMessage)) return;
 
+        CancelWebMetadataFetch();
         _draft.DeleteCurrentUnsavedImage();
         _deleteSnippetUseCase.Execute(_snippetId.Value);
         _showStatus("실행 항목을 삭제했습니다.");
@@ -787,18 +940,38 @@ public sealed class SnippetEditViewModel : ObservableObject
         var isCopy = operation == SnippetTransferOperation.Copy;
         var (actionText, particle) = SlotEditCommon.GetTransferText(isCopy);
         var targetSlotKey = SelectedTransferTarget.SlotKey;
+        var targetCategoryId = SelectedTransferContainer?.CategoryId ?? CategoryId;
+        var targetParentSnippetId = SelectedTransferContainer is not null
+            ? SelectedTransferContainer.ParentSnippetId
+            : _parentSnippetId;
+        var hasExplicitContainer = SelectedTransferContainer is not null;
         var autoIcon = _draft.PrepareAutoIconForSave();
         NotifyImageChanged();
 
+        var existingDescendantCount = 0;
         SlotEditCommon.ExecuteTransferWithConfirmation(
             _dialogService,
             _loggingService,
             SlotKey,
             "실행 항목",
             isCopy,
-            overwriteConfirmed => ExecuteTransferSnippet(operation, targetSlotKey, autoIcon, overwriteConfirmed),
+            overwriteConfirmed =>
+            {
+                var transferResult = ExecuteTransferSnippet(
+                    operation,
+                    targetCategoryId,
+                    targetParentSnippetId,
+                    hasExplicitContainer,
+                    targetSlotKey,
+                    autoIcon,
+                    overwriteConfirmed);
+                existingDescendantCount = transferResult.ExistingTargetDescendantCount;
+                return transferResult;
+            },
             r => (r.NeedsOverwriteConfirmation, r.ExistingTargetTitle, r.Succeeded, r.ErrorMessage),
-            existing => $"슬롯 {targetSlotKey.GetDisplayText()}에 이미 '{existing}' 실행 항목이 있습니다.\n기존 실행 항목을 덮어쓸까요?",
+            existing => existingDescendantCount > 0
+                ? $"슬롯 {targetSlotKey.GetDisplayText()}에 이미 '{existing}' 폴더가 있습니다.\n기존 폴더와 하위 항목 {existingDescendantCount}개를 덮어쓸까요?"
+                : $"슬롯 {targetSlotKey.GetDisplayText()}에 이미 '{existing}' 실행 항목이 있습니다.\n기존 실행 항목을 덮어쓸까요?",
             result =>
             {
                 if (ActionType == SnippetActionType.LaunchUrl && !string.IsNullOrWhiteSpace(result.NormalizedLaunchUrl))
@@ -816,6 +989,9 @@ public sealed class SnippetEditViewModel : ObservableObject
 
     private TransferSnippetResult ExecuteTransferSnippet(
         SnippetTransferOperation operation,
+        Guid targetCategoryId,
+        Guid? targetParentSnippetId,
+        bool hasExplicitContainer,
         SlotKey targetSlotKey,
         AutoIconCacheEntry? autoIcon,
         bool overwriteConfirmed) =>
@@ -827,7 +1003,11 @@ public sealed class SnippetEditViewModel : ObservableObject
             IsSlotEnabled,
             operation,
             BuildSaveRequest(autoIcon),
-            overwriteConfirmed));
+            overwriteConfirmed,
+            _parentSnippetId,
+            targetCategoryId,
+            targetParentSnippetId,
+            hasExplicitContainer));
 
     private void ChooseImage()
     {
@@ -837,9 +1017,15 @@ public sealed class SnippetEditViewModel : ObservableObject
 
     private void ReplaceImageFromPath(string sourcePath)
     {
+        ReplaceImageFromPath(sourcePath, isAutoFetched: false);
+    }
+
+    private void ReplaceImageFromPath(string sourcePath, bool isAutoFetched)
+    {
         try
         {
             _draft.ReplaceImageFromPath(sourcePath);
+            _hasAutoFetchedWebImage = isAutoFetched;
             NotifyImageChanged();
             ErrorMessage = string.Empty;
         }
@@ -852,8 +1038,140 @@ public sealed class SnippetEditViewModel : ObservableObject
 
     private void RemoveImage()
     {
+        _hasAutoFetchedWebImage = false;
         _draft.RemoveImage();
         NotifyImageChanged();
+    }
+
+    private void PasteImageFromClipboard()
+    {
+        if (!_draft.CanStoreImages)
+        {
+            ErrorMessage = "이미지 저장소가 준비되지 않았습니다.";
+            return;
+        }
+
+        if (_clipboardImageReader is null)
+        {
+            ErrorMessage = "클립보드 이미지 읽기가 준비되지 않았습니다.";
+            return;
+        }
+
+        string? tempPath = null;
+        try
+        {
+            tempPath = _clipboardImageReader.TryReadImageToTempFile();
+            if (string.IsNullOrWhiteSpace(tempPath))
+            {
+                WebMetadataStatusMessage = "클립보드에 붙여넣을 이미지가 없습니다.";
+                return;
+            }
+
+            ReplaceImageFromPath(tempPath, isAutoFetched: false);
+            if (string.IsNullOrEmpty(ErrorMessage))
+            {
+                WebMetadataStatusMessage = "클립보드 이미지를 적용했습니다.";
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = "클립보드 이미지를 처리하지 못했습니다.";
+            _loggingService?.Log($"Clipboard image paste failed for snippet slot {SlotKey}.", ex);
+        }
+        finally
+        {
+            TryDeleteTempFile(tempPath);
+        }
+    }
+
+    private void ExportSnippetPackage()
+    {
+        if (!_snippetId.HasValue || _exportSnippetPackageUseCase is null)
+        {
+            return;
+        }
+
+        var defaultFileName = $"{SanitizeFileName(SnippetTitle)}.zip";
+        var destinationPath = _dialogService.SelectSnippetExportZipPath(defaultFileName);
+        if (string.IsNullOrWhiteSpace(destinationPath))
+        {
+            return;
+        }
+
+        var result = _exportSnippetPackageUseCase.Execute(
+            new ExportSnippetPackageRequest(_snippetId.Value, destinationPath));
+        if (!result.Succeeded)
+        {
+            ErrorMessage = result.ErrorMessage ?? "내보내기에 실패했습니다.";
+            return;
+        }
+
+        ErrorMessage = string.Empty;
+        var summary = $"{SnippetTitle} (총 {result.ItemCount}개 항목)을(를) 내보냈습니다.";
+        _showStatus(summary);
+        _dialogService.ShowInformation("내보내기 완료", $"{summary}\n다른 PC의 DeckDeckDeck에서 원하는 슬롯을 열어 '파일에서 가져오기 (.zip)'를 눌러 주세요.");
+    }
+
+    private void ImportSnippetPackage()
+    {
+        if (_importSnippetPackageUseCase is null)
+        {
+            return;
+        }
+
+        var sourcePath = _dialogService.SelectSnippetImportZipFile();
+        if (string.IsNullOrWhiteSpace(sourcePath))
+        {
+            return;
+        }
+
+        var result = _importSnippetPackageUseCase.Execute(new ImportSnippetPackageRequest(
+            CategoryId,
+            _parentSnippetId,
+            SlotKey,
+            sourcePath,
+            OverwriteConfirmed: false));
+
+        if (result.NeedsOverwriteConfirmation)
+        {
+            var childNotice = result.ExistingTargetDescendantCount > 0
+                ? $"\n폴더 안의 하위 항목 {result.ExistingTargetDescendantCount}개도 함께 삭제됩니다."
+                : string.Empty;
+            if (!_dialogService.Confirm(
+                "스니펫/폴더 가져오기",
+                $"슬롯 {KeyText}에 이미 '{result.ExistingTargetTitle}' 항목이 있습니다.\n기존 항목을 덮어쓰고 가져올까요?{childNotice}"))
+            {
+                return;
+            }
+
+            result = _importSnippetPackageUseCase.Execute(new ImportSnippetPackageRequest(
+                CategoryId,
+                _parentSnippetId,
+                SlotKey,
+                sourcePath,
+                OverwriteConfirmed: true));
+        }
+
+        if (!result.Succeeded)
+        {
+            ErrorMessage = result.ErrorMessage ?? "가져오기에 실패했습니다.";
+            return;
+        }
+
+        CancelWebMetadataFetch();
+        _draft.DeleteCurrentUnsavedImage();
+        ErrorMessage = string.Empty;
+        _showStatus($"{result.ImportedRoot!.Title} (총 {result.ImportedItemCount}개 항목)을(를) 가져왔습니다.");
+        _afterSave(result.ImportedRoot);
+    }
+
+    private static string SanitizeFileName(string? rawName)
+    {
+        var invalidChars = Path.GetInvalidFileNameChars();
+        var cleaned = string.IsNullOrWhiteSpace(rawName)
+            ? "snippet"
+            : new string(rawName.Trim().Select(ch => invalidChars.Contains(ch) ? '_' : ch).ToArray());
+        return string.IsNullOrWhiteSpace(cleaned) ? "snippet" : cleaned;
     }
 
     private void ChooseLaunchFile()
@@ -1001,6 +1319,8 @@ public sealed class SnippetEditViewModel : ObservableObject
         NotifyActionModeTransition();
         _ = RefreshRemoteInstallDevicesAsync();
     }
+
+    private void ActivateFolderMode() => SwitchActionMode(_draft.ActivateFolder);
 
     private void SwitchActionMode(Action apply)
     {
@@ -1268,7 +1588,8 @@ public sealed class SnippetEditViewModel : ObservableObject
                 existingId,
                 IsSlotEnabled: true,
                 OriginalIsSlotEnabled: true,
-                saveData));
+                saveData,
+                _parentSnippetId));
 
             if (!result.Succeeded)
             {
@@ -1367,6 +1688,7 @@ public sealed class SnippetEditViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSystemUtilityAction));
         OnPropertyChanged(nameof(IsTerminalAction));
         OnPropertyChanged(nameof(IsAndroidAction));
+        OnPropertyChanged(nameof(IsFolderAction));
         OnPropertyChanged(nameof(IsPasteTextMode));
         OnPropertyChanged(nameof(IsLaunchUrlMode));
         OnPropertyChanged(nameof(IsTimerMode));
@@ -1399,6 +1721,11 @@ public sealed class SnippetEditViewModel : ObservableObject
 
     private void ApplyNormalizedLaunchUrl(string? normalizedLaunchUrl)
     {
+        if (!string.IsNullOrWhiteSpace(normalizedLaunchUrl))
+        {
+            _lastFetchedWebUrl = normalizedLaunchUrl;
+        }
+
         var previousLaunchUrl = LaunchUrl;
         _draft.ApplyNormalizedLaunchUrl(normalizedLaunchUrl);
         if (previousLaunchUrl != LaunchUrl)
@@ -1406,7 +1733,204 @@ public sealed class SnippetEditViewModel : ObservableObject
             OnPropertyChanged(nameof(LaunchUrl));
         }
     }
+
+    private void ScheduleAutoFetchWebMetadata(string rawUrl)
+    {
+        if (_webPageMetadataGateway is null || ActionType != SnippetActionType.LaunchUrl)
+        {
+            return;
+        }
+
+        if (!UrlRules.TryNormalize(rawUrl, out var normalizedUrl)
+            || !Uri.TryCreate(normalizedUrl, UriKind.Absolute, out var uri)
+            || !WebPageMetadataRules.IsPublicWebUri(uri))
+        {
+            CancelWebMetadataFetch();
+            return;
+        }
+
+        if (HasImage && !_hasAutoFetchedWebImage)
+        {
+            return;
+        }
+
+        if (string.Equals(normalizedUrl, _lastFetchedWebUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _ = DebounceAndFetchWebMetadataAsync(normalizedUrl);
+    }
+
+    private async Task DebounceAndFetchWebMetadataAsync(string normalizedUrl)
+    {
+        var cts = ResetWebMetadataCts();
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(650), cts.Token);
+            if (cts.IsCancellationRequested || ActionType != SnippetActionType.LaunchUrl)
+            {
+                return;
+            }
+
+            await FetchWebPageMetadataCoreAsync(normalizedUrl, isManual: false, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    internal async Task FetchWebPageMetadataAsync(bool isManual = true)
+    {
+        if (_webPageMetadataGateway is null)
+        {
+            WebMetadataStatusMessage = "웹페이지 정보 가져오기가 준비되지 않았습니다.";
+            return;
+        }
+
+        if (!UrlRules.TryNormalize(LaunchUrl, out var normalizedUrl))
+        {
+            if (isManual)
+            {
+                WebMetadataStatusMessage = SnippetRules.LaunchUrlRequiredMessage;
+            }
+
+            return;
+        }
+
+        var cts = ResetWebMetadataCts();
+        try
+        {
+            await FetchWebPageMetadataCoreAsync(normalizedUrl, isManual, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task FetchWebPageMetadataCoreAsync(
+        string normalizedUrl,
+        bool isManual,
+        CancellationToken cancellationToken)
+    {
+        IsFetchingWebMetadata = true;
+        WebMetadataStatusMessage = "프로필 사진과 이름을 가져오는 중...";
+
+        string? tempImagePath = null;
+        try
+        {
+            var result = await _webPageMetadataGateway!.FetchAsync(normalizedUrl, cancellationToken);
+            if (cancellationToken.IsCancellationRequested || ActionType != SnippetActionType.LaunchUrl)
+            {
+                TryDeleteTempFile(result.TempImagePath);
+                return;
+            }
+
+            tempImagePath = result.TempImagePath;
+            _lastFetchedWebUrl = normalizedUrl;
+
+            if (!string.IsNullOrWhiteSpace(result.Title) && CanApplyAutoTitle())
+            {
+                ApplyAutoTitle(result.Title);
+            }
+
+            if (!string.IsNullOrWhiteSpace(tempImagePath)
+                && _draft.CanStoreImages
+                && (isManual || !HasImage || _hasAutoFetchedWebImage))
+            {
+                ReplaceImageFromPath(tempImagePath, isAutoFetched: true);
+            }
+
+            WebMetadataStatusMessage = result.Message ?? string.Empty;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _loggingService?.Log("Web metadata fetch failed in editor.", ex);
+            WebMetadataStatusMessage = "웹페이지 정보를 가져오지 못했습니다.";
+        }
+        finally
+        {
+            TryDeleteTempFile(tempImagePath);
+            IsFetchingWebMetadata = false;
+        }
+    }
+
+    private CancellationTokenSource ResetWebMetadataCts()
+    {
+        var next = new CancellationTokenSource();
+        var previous = Interlocked.Exchange(ref _webMetadataCts, next);
+        previous?.Cancel();
+        previous?.Dispose();
+        return next;
+    }
+
+    private void CancelWebMetadataFetch()
+    {
+        var previous = Interlocked.Exchange(ref _webMetadataCts, null);
+        previous?.Cancel();
+        previous?.Dispose();
+    }
+
+    private static void TryDeleteTempFile(string? tempPath)
+    {
+        if (string.IsNullOrWhiteSpace(tempPath))
+        {
+            return;
+        }
+
+        try
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static IReadOnlyList<SnippetTransferTargetContainer> BuildTransferContainers(
+        Guid currentCategoryId,
+        string currentCategoryName,
+        Guid? currentParentSnippetId,
+        SnippetEditorState editorState)
+    {
+        if (editorState.TransferContainers is { Count: > 0 } containers)
+        {
+            return containers
+                .Select(container => new SnippetTransferTargetContainer(
+                    container.CategoryId,
+                    container.ParentSnippetId,
+                    container.Label,
+                    SlotEditCommon.BuildTransferTargetSlots(container.Slots)
+                        .Select(slot => new SnippetTransferTargetSlot(slot.SlotKey, slot.Label))
+                        .ToList()))
+                .ToList();
+        }
+
+        return
+        [
+            new SnippetTransferTargetContainer(
+                currentCategoryId,
+                currentParentSnippetId,
+                currentCategoryName,
+                SlotEditCommon.BuildTransferTargetSlots(editorState.TransferTargets)
+                    .Select(slot => new SnippetTransferTargetSlot(slot.SlotKey, slot.Label))
+                    .ToList())
+        ];
+    }
 }
+
+public sealed record SnippetTransferTargetContainer(
+    Guid CategoryId,
+    Guid? ParentSnippetId,
+    string Label,
+    IReadOnlyList<SnippetTransferTargetSlot> Slots);
 
 public sealed record SnippetTransferTargetSlot(SlotKey SlotKey, string Label);
 

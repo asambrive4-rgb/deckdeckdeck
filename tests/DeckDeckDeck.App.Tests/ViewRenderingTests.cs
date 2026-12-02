@@ -626,6 +626,89 @@ public sealed class ViewRenderingTests
         Assert.Null(exception);
     }
 
+    [Fact]
+    public void SnippetEditViewAndNumpadGridViewLoadForFolderAndUrlSlots()
+    {
+        Exception? exception = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                EnsureApplicationResources();
+                var services = CreateServices();
+                var category = services.CategoryRepository.Create(SlotKey.Numpad1, "웹", null);
+                var folder = services.SnippetRepository.Create(
+                    category.Id,
+                    SlotKey.Numpad1,
+                    new SnippetSaveData("Patreon", string.Empty, null, null, null, SnippetActionType.Folder));
+                services.SnippetRepository.Create(
+                    category.Id,
+                    SlotKey.Numpad1,
+                    new SnippetSaveData("작가A", string.Empty, null, null, null, SnippetActionType.LaunchUrl, LaunchUrl: "https://patreon.com/a"),
+                    parentSnippetId: folder.Id);
+
+                var gridState = new LoadCategoryGridUseCase(services.SnippetRepository, services.SettingsRepository)
+                    .Execute(category.Id);
+                var categoryVm = new CategoryViewModel(
+                    category,
+                    gridState,
+                    new SlotGridViewModelFactory(services.StoredImagePathResolver, services.SnippetImageResolver),
+                    () => { },
+                    () => { },
+                    (_, _, _) => { },
+                    _ => Task.CompletedTask);
+                var categoryView = new CategoryView { DataContext = categoryVm };
+                categoryView.Measure(new Size(440, 580));
+                categoryView.Arrange(new Rect(0, 0, 440, 580));
+                categoryView.UpdateLayout();
+
+                var saveUseCase = new SaveSnippetUseCase(services.SnippetRepository, services.SettingsRepository, null, services.ImageFileRepository);
+                var editVm = new SnippetEditViewModel(
+                    category,
+                    SlotKey.Numpad1,
+                    folder,
+                    new LoadSnippetEditorStateUseCase(services.SnippetRepository, services.SettingsRepository, services.CategoryRepository)
+                        .Execute(new LoadSnippetEditorStateRequest(category.Id, SlotKey.Numpad1, folder.Id)),
+                    saveUseCase,
+                    new DeleteSnippetUseCase(services.SnippetRepository, services.ImageFileRepository),
+                    new TransferSnippetUseCase(services.SnippetRepository, services.SettingsRepository, saveUseCase, services.ImageFileRepository),
+                    new DialogAdapter(),
+                    () => { },
+                    _ => { },
+                    () => { },
+                    _ => { },
+                    services.ImageFileRepository,
+                    services.FileLogger,
+                    services.SnippetImageResolver,
+                    services.StoredImagePathResolver);
+
+                var editView = new SnippetEditView { DataContext = editVm };
+                editView.Measure(new Size(560, 680));
+                editView.Arrange(new Rect(0, 0, 560, 680));
+                editView.UpdateLayout();
+
+                editVm.IsOpenLaunchAction = true;
+                editVm.IsLaunchUrlMode = true;
+                editView.UpdateLayout();
+            }
+            catch (Exception ex)
+            {
+                exception = ex;
+            }
+            finally
+            {
+                ShutdownCurrentThreadApplication();
+                Dispatcher.CurrentDispatcher.InvokeShutdown();
+            }
+        });
+
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(exception);
+    }
+
     private static DataTemplate CreateViewTemplate(string viewTypeName)
     {
         var xaml =

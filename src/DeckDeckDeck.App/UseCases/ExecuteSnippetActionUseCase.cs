@@ -41,6 +41,7 @@ public sealed class ExecuteSnippetActionUseCase(
                 SnippetActionType.TerminalCommand => await ExecuteTerminalCommandSnippetAsync(request.Action, request.Settings, cancellationToken),
                 SnippetActionType.Timer => ExecuteTimerSnippet(request.Action),
                 SnippetActionType.RemoteInstall => await ExecuteRemoteInstallSnippetAsync(request.Action, request.Settings, cancellationToken),
+                SnippetActionType.Folder => ExecuteSnippetActionResult.Failure(statusMessage: "폴더 슬롯은 실행 대상이 아닙니다."),
                 _ => await PasteTextSnippetAsync(request)
             };
         }

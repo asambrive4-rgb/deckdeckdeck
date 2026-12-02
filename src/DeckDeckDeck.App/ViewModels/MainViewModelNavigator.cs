@@ -95,19 +95,27 @@ internal sealed class MainViewModelNavigator
 
     public void OpenCategory(Category category, bool bypassCache)
     {
-        if (bypassCache)
-        {
-            InvalidateCategory(category.Id);
-        }
-
-        _showViewModel(GetOrCreateCategory(category));
-        // [removed from top bar] 네비 위치 문구 — TopBarTitle과 역할 겹침.
-        // _showStatus($"{category.Name} 카테고리");
+        OpenContainer(category, currentFolder: null, bypassCache);
     }
 
-    private void OpenCategoryById(Guid categoryId)
+    public void OpenFolder(Category category, Snippet folder)
     {
-        if (TryShowCachedCategory(categoryId))
+        OpenContainer(category, folder, bypassCache: false);
+    }
+
+    private void OpenContainer(Category category, Snippet? currentFolder, bool bypassCache)
+    {
+        if (bypassCache)
+        {
+            InvalidateCategory(category.Id, currentFolder?.Id);
+        }
+
+        _showViewModel(GetOrCreateCategory(category, currentFolder));
+    }
+
+    private void OpenContainerById(Guid categoryId, Guid? parentSnippetId)
+    {
+        if (TryShowCachedCategory(categoryId, parentSnippetId))
         {
             return;
         }
@@ -121,31 +129,40 @@ internal sealed class MainViewModelNavigator
             return;
         }
 
-        OpenCategory(category);
+        Snippet? folder = null;
+        if (parentSnippetId.HasValue)
+        {
+            folder = _dependencies.GetSnippetByIdUseCase.Execute(parentSnippetId.Value);
+            if (folder is null || folder.CategoryId != categoryId || folder.ActionType != SnippetActionType.Folder)
+            {
+                OpenContainer(category, currentFolder: null, bypassCache: false);
+                return;
+            }
+        }
+
+        OpenContainer(category, folder, bypassCache: false);
     }
 
-    private void EditSnippet(Category category, SlotKey slotKey, Snippet? snippet)
+    private void EditSnippet(Category category, Snippet? currentFolder, SlotKey slotKey, Snippet? snippet)
     {
         _enterEditMode();
+        var parentSnippetId = currentFolder?.Id;
         _showViewModel(_viewFactory.CreateSnippetEditor(
             category,
+            parentSnippetId,
             slotKey,
             snippet,
-            cancel: () => OpenCategoryById(category.Id),
+            cancel: () => OpenContainerById(category.Id, parentSnippetId),
             afterSave: _ =>
             {
-                InvalidateCategory(category.Id);
-                OpenCategoryById(category.Id);
+                InvalidateCategoryCache();
+                OpenContainerById(category.Id, parentSnippetId);
             },
             afterDelete: () =>
             {
-                InvalidateCategory(category.Id);
-                OpenCategoryById(category.Id);
+                InvalidateCategoryCache();
+                OpenContainerById(category.Id, parentSnippetId);
             }));
-        // [removed from top bar] 네비 위치 문구 — TopBarTitle과 역할 겹침.
-        // _showStatus(snippet is null
-        //     ? $"슬롯 {slotKey.GetDisplayText()}에 새 실행 항목 만들기"
-        //     : $"{snippet.Title} 편집");
     }
 
     private void ShowSettings(Action returnTo)
@@ -238,21 +255,28 @@ internal sealed class MainViewModelNavigator
         return _cachedHome;
     }
 
-    private CategoryViewModel GetOrCreateCategory(Category category)
+    private CategoryViewModel GetOrCreateCategory(Category category, Snippet? currentFolder)
     {
-        if (TryGetCachedCategory(category.Id, touch: true, out var cached))
+        var parentSnippetId = currentFolder?.Id;
+        if (TryGetCachedCategory(category.Id, parentSnippetId, touch: true, out var cached))
         {
             return cached;
         }
 
         var categoryId = category.Id;
+        Action backAction = currentFolder is null
+            ? ShowHome
+            : () => OpenContainerById(categoryId, currentFolder.ParentSnippetId);
+
         var created = _viewFactory.CreateCategory(
             category,
-            ShowHome,
-            () => ShowSettings(() => OpenCategoryById(categoryId)),
-            EditSnippet,
-            (source, target) => ReorderSnippet(categoryId, source, target));
-        AddCategoryToCache(category.Id, created);
+            currentFolder,
+            backAction,
+            () => ShowSettings(() => OpenContainerById(categoryId, parentSnippetId)),
+            (cat, slotKey, snippet) => EditSnippet(cat, currentFolder, slotKey, snippet),
+            OpenFolder,
+            (source, target) => ReorderSnippet(categoryId, parentSnippetId, source, target));
+        AddCategoryToCache(category.Id, parentSnippetId, created);
         return created;
     }
 
@@ -298,7 +322,7 @@ internal sealed class MainViewModelNavigator
         }
     }
 
-    private void ReorderSnippet(Guid categoryId, SlotKey sourceSlotKey, SlotKey targetSlotKey)
+    private void ReorderSnippet(Guid categoryId, Guid? parentSnippetId, SlotKey sourceSlotKey, SlotKey targetSlotKey)
     {
         try
         {
@@ -307,13 +331,17 @@ internal sealed class MainViewModelNavigator
                     categoryId,
                     sourceSlotKey,
                     targetSlotKey,
-                    OverwriteConfirmed: false));
+                    OverwriteConfirmed: false,
+                    ParentSnippetId: parentSnippetId));
 
             if (result.NeedsOverwriteConfirmation)
             {
+                var childNotice = result.ExistingTargetDescendantCount > 0
+                    ? $"\n폴더 안의 하위 항목 {result.ExistingTargetDescendantCount}개도 함께 삭제됩니다."
+                    : string.Empty;
                 if (!_dependencies.DialogAdapter.Confirm(
                     "실행 항목 이동",
-                    $"슬롯 {targetSlotKey.GetDisplayText()}에 이미 '{result.ExistingTargetName}' 실행 항목이 있습니다.\n기존 실행 항목을 덮어쓸까요?"))
+                    $"슬롯 {targetSlotKey.GetDisplayText()}에 이미 '{result.ExistingTargetName}' 실행 항목이 있습니다.\n기존 실행 항목을 덮어쓸까요?{childNotice}"))
                 {
                     return;
                 }
@@ -323,7 +351,8 @@ internal sealed class MainViewModelNavigator
                         categoryId,
                         sourceSlotKey,
                         targetSlotKey,
-                        OverwriteConfirmed: true));
+                        OverwriteConfirmed: true,
+                        ParentSnippetId: parentSnippetId));
             }
 
             if (result.IsNoOp)
@@ -337,8 +366,8 @@ internal sealed class MainViewModelNavigator
                 return;
             }
 
-            InvalidateCategory(categoryId);
-            OpenCategoryById(categoryId);
+            InvalidateCategoryCache();
+            OpenContainerById(categoryId, parentSnippetId);
             _showStatus($"슬롯 {targetSlotKey.GetDisplayText()}로 실행 항목을 이동했습니다.");
         }
         catch (Exception)
@@ -347,25 +376,27 @@ internal sealed class MainViewModelNavigator
         }
     }
 
-    private bool TryShowCachedCategory(Guid categoryId)
+    private bool TryShowCachedCategory(Guid categoryId, Guid? parentSnippetId)
     {
-        if (!TryGetCachedCategory(categoryId, touch: true, out var cached))
+        if (!TryGetCachedCategory(categoryId, parentSnippetId, touch: true, out var cached))
         {
             return false;
         }
 
         _showViewModel(cached);
-        // [removed from top bar] 네비 위치 문구 — TopBarTitle과 역할 겹침.
-        // _showStatus($"{cached.Title} 카테고리");
         return true;
     }
 
-    private bool TryGetCachedCategory(Guid categoryId, bool touch, out CategoryViewModel viewModel)
+    private bool TryGetCachedCategory(
+        Guid categoryId,
+        Guid? parentSnippetId,
+        bool touch,
+        out CategoryViewModel viewModel)
     {
         for (var i = 0; i < _categoryLru.Count; i++)
         {
             var entry = _categoryLru[i];
-            if (entry.CategoryId != categoryId)
+            if (entry.CategoryId != categoryId || entry.ParentSnippetId != parentSnippetId)
             {
                 continue;
             }
@@ -384,18 +415,18 @@ internal sealed class MainViewModelNavigator
         return false;
     }
 
-    private void AddCategoryToCache(Guid categoryId, CategoryViewModel viewModel)
+    private void AddCategoryToCache(Guid categoryId, Guid? parentSnippetId, CategoryViewModel viewModel)
     {
-        // Replace any prior entry for the same id (defensive if factory is called twice).
+        // Replace any prior entry for the same container (defensive if factory is called twice).
         for (var i = _categoryLru.Count - 1; i >= 0; i--)
         {
-            if (_categoryLru[i].CategoryId == categoryId)
+            if (_categoryLru[i].CategoryId == categoryId && _categoryLru[i].ParentSnippetId == parentSnippetId)
             {
                 _categoryLru.RemoveAt(i);
             }
         }
 
-        _categoryLru.Add(new CachedCategoryEntry(categoryId, viewModel));
+        _categoryLru.Add(new CachedCategoryEntry(categoryId, parentSnippetId, viewModel));
         while (_categoryLru.Count > MaxCachedCategories)
         {
             _categoryLru.RemoveAt(0);
@@ -405,6 +436,11 @@ internal sealed class MainViewModelNavigator
     private void InvalidateHome()
     {
         _cachedHome = null;
+    }
+
+    private void InvalidateCategory(Guid categoryId, Guid? parentSnippetId)
+    {
+        _categoryLru.RemoveAll(entry => entry.CategoryId == categoryId && entry.ParentSnippetId == parentSnippetId);
     }
 
     private void InvalidateCategory(Guid categoryId)
@@ -417,5 +453,8 @@ internal sealed class MainViewModelNavigator
         _categoryLru.Clear();
     }
 
-    private readonly record struct CachedCategoryEntry(Guid CategoryId, CategoryViewModel ViewModel);
+    private readonly record struct CachedCategoryEntry(
+        Guid CategoryId,
+        Guid? ParentSnippetId,
+        CategoryViewModel ViewModel);
 }

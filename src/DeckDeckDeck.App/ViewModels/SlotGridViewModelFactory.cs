@@ -59,12 +59,18 @@ public sealed class SlotGridViewModelFactory
         AppSettings settings,
         Action<SlotKey, Snippet?> onSelected,
         Action<SlotKey, Snippet?> onEdit,
-        Action<SlotKey, SlotKey>? onReorder = null)
+        Action<SlotKey, SlotKey>? onReorder = null,
+        IReadOnlyDictionary<Guid, int>? folderChildCounts = null)
     {
         var snippetsBySlot = snippets.ToDictionary(snippet => snippet.SlotKey);
         SlotViewModel[] slots = [.. SlotKeyCatalog.All.Select(slotKey =>
         {
             var snippet = snippetsBySlot.GetValueOrDefault(slotKey);
+            var childCount = snippet is not null
+                && folderChildCounts is not null
+                && folderChildCounts.TryGetValue(snippet.Id, out var count)
+                ? count
+                : 0;
             return BindTimerState(new SlotViewModel(
                 slotKey,
                 snippet?.Title,
@@ -73,7 +79,9 @@ public sealed class SlotGridViewModelFactory
                 selectedSlotKey => onSelected(selectedSlotKey, snippet),
                 selectedSlotKey => onEdit(selectedSlotKey, snippet))
             {
-                IsTimerSlot = snippet?.ActionType == SnippetActionType.Timer
+                IsTimerSlot = snippet?.ActionType == SnippetActionType.Timer,
+                IsFolderSlot = snippet?.ActionType == SnippetActionType.Folder,
+                FolderChildCount = childCount
             }, isCategoryView: true);
         })];
 

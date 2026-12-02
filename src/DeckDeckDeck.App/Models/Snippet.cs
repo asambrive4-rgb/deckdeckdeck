@@ -1,4 +1,4 @@
-// 역할: 특정 슬롯에 등록된 텍스트 스니펫 및 Android 원격설치 등 실행 항목의 이름, 본문 내용, 표시 설정을 담는 데이터 모델입니다.
+// 역할: 특정 슬롯에 등록된 텍스트 스니펫, 폴더, Android 원격설치 등 실행 항목의 이름, 본문 내용, 계층 및 표시 설정을 담는 데이터 모델입니다.
 namespace DeckDeckDeck.App.Models;
 
 public sealed class Snippet
@@ -8,6 +8,12 @@ public sealed class Snippet
     public Guid CategoryId { get; set; }
 
     public Category? Category { get; set; }
+
+    public Guid? ParentSnippetId { get; set; }
+
+    public Snippet? ParentSnippet { get; set; }
+
+    public List<Snippet> ChildSnippets { get; set; } = [];
 
     public SlotKey SlotKey { get; set; }
 

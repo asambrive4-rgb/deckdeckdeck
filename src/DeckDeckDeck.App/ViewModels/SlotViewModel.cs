@@ -141,6 +141,10 @@ public sealed class SlotViewModel : ObservableObject
         set => SetProperty(ref _isTimerSlot, value);
     }
 
+    public bool IsFolderSlot { get; init; }
+
+    public int FolderChildCount { get; init; }
+
     public string DisplayText => this switch
     {
         { IsCategoryView: true, IsTimerRunning: true, FormattedTimerRemaining: { Length: > 0 } remaining } => remaining,

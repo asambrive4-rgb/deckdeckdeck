@@ -112,11 +112,21 @@ public sealed class LoadCategoryGridUseCase
         _settingsRepository = settingsRepository;
     }
 
-    public CategoryGridState Execute(Guid categoryId)
+    public CategoryGridState Execute(Guid categoryId, Guid? parentSnippetId = null)
     {
+        var allCategorySnippets = _snippetRepository.GetAllByCategoryId(categoryId);
+        var children = allCategorySnippets
+            .Where(snippet => snippet.ParentSnippetId == parentSnippetId)
+            .ToList();
+        var folderChildCounts = allCategorySnippets
+            .Where(snippet => snippet.ParentSnippetId.HasValue)
+            .GroupBy(snippet => snippet.ParentSnippetId!.Value)
+            .ToDictionary(group => group.Key, group => group.Count());
+
         return new CategoryGridState(
-            _snippetRepository.GetByCategoryId(categoryId),
-            _settingsRepository.Load());
+            children,
+            _settingsRepository.Load(),
+            folderChildCounts);
     }
 }
 
@@ -153,4 +163,5 @@ public sealed record HomeGridState(
 
 public sealed record CategoryGridState(
     IReadOnlyList<Snippet> Snippets,
-    AppSettings Settings);
+    AppSettings Settings,
+    IReadOnlyDictionary<Guid, int>? FolderChildCounts = null);

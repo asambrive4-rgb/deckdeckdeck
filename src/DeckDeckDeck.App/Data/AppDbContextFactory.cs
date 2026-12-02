@@ -217,15 +217,38 @@ public sealed class AppDbContextFactory
                 "AutoIconSourceLength",
                 "ALTER TABLE Snippets ADD COLUMN AutoIconSourceLength INTEGER NULL");
 
+            AddColumnIfMissing(
+                dbContext,
+                existingColumns,
+                "ParentSnippetId",
+                "ALTER TABLE Snippets ADD COLUMN ParentSnippetId TEXT NULL REFERENCES Snippets(Id) ON DELETE CASCADE");
+
             if (addedSlotImageMode)
             {
                 BackfillSnippetImageModes(dbContext);
             }
+
+            EnsureSnippetHierarchyIndexes(dbContext);
         }
         finally
         {
             dbContext.Database.CloseConnection();
         }
+    }
+
+    private static void EnsureSnippetHierarchyIndexes(AppDbContext dbContext)
+    {
+        using var command = dbContext.Database.GetDbConnection().CreateCommand();
+        command.CommandText = """
+            DROP INDEX IF EXISTS "IX_Snippets_CategoryId_SlotKey";
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_Snippets_CategoryId_SlotKey_Root"
+            ON "Snippets" ("CategoryId", "SlotKey")
+            WHERE "ParentSnippetId" IS NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_Snippets_ParentSnippetId_SlotKey"
+            ON "Snippets" ("ParentSnippetId", "SlotKey")
+            WHERE "ParentSnippetId" IS NOT NULL;
+            """;
+        command.ExecuteNonQuery();
     }
 
     private static void EnsureHotkeyActionsTable(AppDbContext dbContext)

@@ -51,6 +51,18 @@ public sealed class GetCategoryByIdUseCase
     public Category? Execute(Guid categoryId) => _categoryRepository.GetById(categoryId);
 }
 
+public sealed class GetSnippetByIdUseCase
+{
+    private readonly ISnippetRepository _snippetRepository;
+
+    public GetSnippetByIdUseCase(ISnippetRepository snippetRepository)
+    {
+        _snippetRepository = snippetRepository;
+    }
+
+    public Snippet? Execute(Guid snippetId) => _snippetRepository.GetById(snippetId);
+}
+
 public enum CategoryHotkeyResolutionKind
 {
     OpenExisting,

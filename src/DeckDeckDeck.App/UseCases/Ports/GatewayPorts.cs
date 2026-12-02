@@ -1,4 +1,4 @@
-// 역할: 백업 파일 생성, 사용자 대화상자 알림, 로깅, 클립보드 제어, 블루투스 기기 제어 및 Android 원격설치 등 외부 시스템 연동에 필요한 규격을 정의합니다.
+// 역할: 백업 파일 생성, 사용자 대화상자 알림, 로깅, 클립보드 제어, 웹 메타데이터 조회, 블루투스 기기 제어 및 Android 원격설치 등 외부 시스템 연동에 필요한 규격을 정의합니다.
 using DeckDeckDeck.App.Domain;
 using DeckDeckDeck.App.Models;
 
@@ -30,6 +30,10 @@ public interface IDialogAdapter
     string? SelectBackupFolder();
 
     string? SelectBackupZipFile();
+
+    string? SelectSnippetExportZipPath(string defaultFileName) => null;
+
+    string? SelectSnippetImportZipFile() => null;
 
     /// <summary>
     /// Shows a modal form for named text fields. Returns false when the user cancels.
@@ -161,4 +165,27 @@ public interface IAndroidRemoteInstallGateway
         CancellationToken cancellationToken = default);
 
     IReadOnlyList<string> DiscoverLocalProjects() => [];
+}
+
+public interface IWebPageMetadataGateway
+{
+    Task<WebPageMetadataFetchResult> FetchAsync(
+        string url,
+        CancellationToken cancellationToken = default);
+}
+
+public interface IClipboardImageReader
+{
+    string? TryReadImageToTempFile();
+}
+
+public interface ISnippetPackageGateway
+{
+    SnippetPackageExportGatewayResult Export(
+        IReadOnlyList<Snippet> subtree,
+        string destinationZipPath);
+
+    SnippetPackageReadGatewayResult ReadForImport(string sourceZipPath);
+
+    void CleanupTempDirectory(string? tempDirectory);
 }

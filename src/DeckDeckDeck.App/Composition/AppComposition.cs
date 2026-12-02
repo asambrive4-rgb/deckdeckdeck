@@ -64,7 +64,9 @@ internal sealed record AppComposition(
     ISlotTimerUseCases SlotTimerUseCases,
     ISlotTimerCoordinator SlotTimerCoordinator,
     IAndroidRemoteInstallGateway? AndroidRemoteInstallGateway = null,
-    IBluetoothDeviceControlGateway? BluetoothDeviceControlGateway = null)
+    IBluetoothDeviceControlGateway? BluetoothDeviceControlGateway = null,
+    IWebPageMetadataGateway? WebPageMetadataGateway = null,
+    ISnippetPackageGateway? SnippetPackageGateway = null)
 {
     public static AppComposition CreateDefault(StartupTimingLog? startupTiming = null)
     {
@@ -179,6 +181,8 @@ internal sealed record AppComposition(
         DialogAdapter dialogAdapter;
         IAndroidRemoteInstallGateway androidRemoteInstallGateway;
         IBluetoothDeviceControlGateway bluetoothDeviceControlGateway;
+        IWebPageMetadataGateway webPageMetadataGateway;
+        ISnippetPackageGateway snippetPackageGateway;
 
         // Secondary services timed separately for L1; still assembled before first home for a complete graph.
         using (startupTiming?.Measure("deferred composition"))
@@ -194,6 +198,8 @@ internal sealed record AppComposition(
             dialogAdapter = new DialogAdapter();
             androidRemoteInstallGateway = new AndroidRemoteInstallGateway(fileLogger);
             bluetoothDeviceControlGateway = new WindowsBluetoothDeviceControlGateway(fileLogger);
+            webPageMetadataGateway = new WebPageMetadataGateway(appStoragePaths, logger: fileLogger);
+            snippetPackageGateway = new SnippetPackageGateway(appStoragePaths, fileLogger);
             executeSnippetActionUseCase = CreateExecuteSnippetActionUseCase(
                 clipboardPasteGateway,
                 fileLaunchGatewayAdapter,
@@ -239,7 +245,9 @@ internal sealed record AppComposition(
             slotTimerUseCases,
             slotTimerCoordinator,
             androidRemoteInstallGateway,
-            bluetoothDeviceControlGateway);
+            bluetoothDeviceControlGateway,
+            webPageMetadataGateway,
+            snippetPackageGateway);
     }
 
     public static AppComposition Create(
@@ -268,7 +276,9 @@ internal sealed record AppComposition(
         ISlotTimerCoordinator? slotTimerCoordinator = null,
         IDisplayPowerGateway? displayPowerGateway = null,
         IBluetoothDeviceControlGateway? bluetoothDeviceControlGateway = null,
-        IAndroidRemoteInstallGateway? androidRemoteInstallGateway = null)
+        IAndroidRemoteInstallGateway? androidRemoteInstallGateway = null,
+        IWebPageMetadataGateway? webPageMetadataGateway = null,
+        ISnippetPackageGateway? snippetPackageGateway = null)
     {
         var effectiveClipboardPasteGateway = clipboardPasteGateway ?? new ClipboardPasteGateway();
         var effectiveFileLaunchGatewayAdapter = fileLaunchGateway ?? new FileLaunchGatewayAdapter();
@@ -345,7 +355,9 @@ internal sealed record AppComposition(
             effectiveSlotTimerUseCases,
             effectiveSlotTimerCoordinator,
             effectiveAndroidRemoteInstallGateway,
-            effectiveBluetoothDeviceControlGateway);
+            effectiveBluetoothDeviceControlGateway,
+            webPageMetadataGateway ?? new WebPageMetadataGateway(new AppStoragePaths(), logger: fileLogger),
+            snippetPackageGateway ?? new SnippetPackageGateway(new AppStoragePaths(), fileLogger));
     }
 
     public MainViewModelDependencies CreateMainViewModelDependencies(
@@ -362,7 +374,8 @@ internal sealed record AppComposition(
         var saveSnippetUseCase = new SaveSnippetUseCase(
             SnippetRepository,
             SettingsRepository,
-            autoBackupCoordinator);
+            autoBackupCoordinator,
+            ImageFileRepository);
         var saveHotkeyActionUseCase = new SaveHotkeyActionUseCase(
             HotkeyActionRepository,
             autoBackupCoordinator);
@@ -377,8 +390,9 @@ internal sealed record AppComposition(
             new LoadHomeGridUseCase(CategoryRepository, SettingsRepository),
             new LoadCategoryGridUseCase(SnippetRepository, SettingsRepository),
             new GetCategoryByIdUseCase(CategoryRepository),
+            new GetSnippetByIdUseCase(SnippetRepository),
             new LoadCategoryEditorStateUseCase(CategoryRepository, SettingsRepository),
-            new LoadSnippetEditorStateUseCase(SnippetRepository, SettingsRepository),
+            new LoadSnippetEditorStateUseCase(SnippetRepository, SettingsRepository, CategoryRepository),
             new LoadHotkeyActionsUseCase(HotkeyActionRepository),
             new GetHotkeyActionByIdUseCase(HotkeyActionRepository),
             new LoadHotkeyActionEditorStateUseCase(SettingsRepository),
@@ -434,7 +448,15 @@ internal sealed record AppComposition(
             SpotifyConnectionUseCase,
             ClipboardAdapter,
             SlotTimerCoordinator,
-            AndroidRemoteInstallGateway);
+            AndroidRemoteInstallGateway,
+            WebPageMetadataGateway,
+            ClipboardAdapter as IClipboardImageReader,
+            SnippetPackageGateway is not null
+                ? new ExportSnippetPackageUseCase(SnippetRepository, SnippetPackageGateway)
+                : null,
+            SnippetPackageGateway is not null
+                ? new ImportSnippetPackageUseCase(SnippetRepository, SnippetPackageGateway, ImageFileRepository, autoBackupCoordinator)
+                : null);
 
         var effectiveBluetoothGateway = bluetoothAudioStatusGateway ?? new WindowsBluetoothAudioStatusGateway(FileLogger);
         if (effectiveBluetoothGateway is WindowsBluetoothAudioStatusGateway windowsStatusGateway

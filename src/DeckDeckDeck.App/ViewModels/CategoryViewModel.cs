@@ -1,4 +1,4 @@
-// 역할: 선택된 카테고리에 속한 9개 슬롯의 상태와 Android ADB 연결 요약 배지를 화면에 표시하고 클릭 입력을 처리하는 화면 모델입니다.
+// 역할: 선택된 카테고리 또는 폴더에 속한 슬롯 상태와 Android ADB 연결 요약 배지를 화면에 표시하고 클릭·폴더 진입 입력을 처리하는 화면 모델입니다.
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -12,7 +12,9 @@ namespace DeckDeckDeck.App.ViewModels;
 public sealed class CategoryViewModel : ObservableObject
 {
     private readonly Category _category;
+    private readonly Snippet? _currentFolder;
     private readonly Action<Category, SlotKey, Snippet?> _editSnippet;
+    private readonly Action<Category, Snippet>? _openFolder;
     private readonly Func<Snippet, Task> _pasteSnippet;
     private readonly ISlotTimerCoordinator? _timerCoordinator;
     private readonly IAndroidRemoteInstallGateway? _androidRemoteInstallGateway;
@@ -28,16 +30,22 @@ public sealed class CategoryViewModel : ObservableObject
         Func<Snippet, Task> pasteSnippet,
         Action<SlotKey, SlotKey>? reorderSnippet = null,
         ISlotTimerCoordinator? timerCoordinator = null,
-        IAndroidRemoteInstallGateway? androidRemoteInstallGateway = null)
+        IAndroidRemoteInstallGateway? androidRemoteInstallGateway = null,
+        Snippet? currentFolder = null,
+        Action<Category, Snippet>? openFolder = null)
     {
         _category = category;
+        _currentFolder = currentFolder;
         _editSnippet = editSnippet;
+        _openFolder = openFolder;
         _pasteSnippet = pasteSnippet;
         _timerCoordinator = timerCoordinator;
         _androidRemoteInstallGateway = androidRemoteInstallGateway;
 
-        Title = category.Name;
-        Subtitle = $"슬롯 {category.SlotKey.GetDisplayText()} 카테고리";
+        Title = currentFolder?.Title ?? category.Name;
+        Subtitle = currentFolder is null
+            ? $"슬롯 {category.SlotKey.GetDisplayText()} 카테고리"
+            : $"슬롯 {currentFolder.SlotKey.GetDisplayText()} 폴더";
         BackCommand = new RelayCommand(showHome);
         SettingsCommand = new RelayCommand(showSettings);
         RefreshAndroidConnectionCommand = new RelayCommand(() => _ = RefreshAndroidConnectionAsync());
@@ -51,7 +59,8 @@ public sealed class CategoryViewModel : ObservableObject
             gridState.Settings,
             SelectSnippetSlot,
             EditSnippetSlot,
-            reorderSnippet);
+            reorderSnippet,
+            gridState.FolderChildCounts);
 
         if (ShowAndroidConnectionSummary)
         {
@@ -62,6 +71,8 @@ public sealed class CategoryViewModel : ObservableObject
     public string Title { get; }
 
     public Guid CategoryId => _category.Id;
+
+    public Guid? ParentSnippetId => _currentFolder?.Id;
 
     public string Subtitle { get; }
 
@@ -124,6 +135,12 @@ public sealed class CategoryViewModel : ObservableObject
         if (snippet is null)
         {
             _editSnippet(_category, slotKey, snippet);
+            return;
+        }
+
+        if (snippet.ActionType == SnippetActionType.Folder)
+        {
+            _openFolder?.Invoke(_category, snippet);
             return;
         }
 

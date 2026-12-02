@@ -8,6 +8,7 @@ internal sealed record MainViewModelNavigatorDependencies(
     LoadHomeGridUseCase LoadHomeGridUseCase,
     LoadCategoryGridUseCase LoadCategoryGridUseCase,
     GetCategoryByIdUseCase GetCategoryByIdUseCase,
+    GetSnippetByIdUseCase GetSnippetByIdUseCase,
     LoadCategoryEditorStateUseCase LoadCategoryEditorStateUseCase,
     LoadSnippetEditorStateUseCase LoadSnippetEditorStateUseCase,
     LoadHotkeyActionsUseCase LoadHotkeyActionsUseCase,
@@ -38,4 +39,8 @@ internal sealed record MainViewModelNavigatorDependencies(
     ISpotifyConnectionUseCase SpotifyConnectionUseCase,
     IClipboardTextWriter ClipboardTextWriter,
     ISlotTimerCoordinator? SlotTimerCoordinator = null,
-    IAndroidRemoteInstallGateway? AndroidRemoteInstallGateway = null);
+    IAndroidRemoteInstallGateway? AndroidRemoteInstallGateway = null,
+    IWebPageMetadataGateway? WebPageMetadataGateway = null,
+    IClipboardImageReader? ClipboardImageReader = null,
+    ExportSnippetPackageUseCase? ExportSnippetPackageUseCase = null,
+    ImportSnippetPackageUseCase? ImportSnippetPackageUseCase = null);
