@@ -151,7 +151,15 @@ public sealed class SettingsRepository : ISettingsRepository
         {
             EnsureDefaultsLocked();
             _entryStore.UpsertMany(values.Concat(_slotSettingsRepository.ToSettingEntries(settings)));
-            _settingsCache = Clone(settings);
+            var cached = Clone(settings);
+            if (!string.IsNullOrWhiteSpace(cached.SpotifyAccessToken)
+                || !string.IsNullOrWhiteSpace(cached.SpotifyRefreshToken)
+                || string.IsNullOrWhiteSpace(cached.SpotifyClientId))
+            {
+                cached.SpotifyTokenDecryptionFailed = false;
+            }
+
+            _settingsCache = cached;
         }
     }
 
@@ -202,6 +210,12 @@ public sealed class SettingsRepository : ISettingsRepository
     private AppSettings LoadFromStore()
     {
         var entries = _entryStore.LoadAll();
+        var accessTokenOk = ProtectedSettingValueCodec.TryUnprotect(
+            SettingsValueParser.ReadString(entries, SettingsKeys.SpotifyAccessToken, string.Empty),
+            out var accessToken);
+        var refreshTokenOk = ProtectedSettingValueCodec.TryUnprotect(
+            SettingsValueParser.ReadString(entries, SettingsKeys.SpotifyRefreshToken, string.Empty),
+            out var refreshToken);
 
         return new AppSettings
         {
@@ -236,14 +250,8 @@ public sealed class SettingsRepository : ISettingsRepository
                 entries,
                 SettingsKeys.SpotifyClientId,
                 string.Empty),
-            SpotifyAccessToken = ProtectedSettingValueCodec.Unprotect(SettingsValueParser.ReadString(
-                entries,
-                SettingsKeys.SpotifyAccessToken,
-                string.Empty)),
-            SpotifyRefreshToken = ProtectedSettingValueCodec.Unprotect(SettingsValueParser.ReadString(
-                entries,
-                SettingsKeys.SpotifyRefreshToken,
-                string.Empty)),
+            SpotifyAccessToken = accessToken,
+            SpotifyRefreshToken = refreshToken,
             SpotifyTokenExpiresAt = SettingsValueParser.ReadNullableDateTimeOffset(
                 entries,
                 SettingsKeys.SpotifyTokenExpiresAt),
@@ -251,6 +259,7 @@ public sealed class SettingsRepository : ISettingsRepository
                 entries,
                 SettingsKeys.SpotifyConnectedUserDisplayName,
                 string.Empty),
+            SpotifyTokenDecryptionFailed = !accessTokenOk || !refreshTokenOk,
             HomeHotkey = SettingsValueParser.ReadString(
                 entries,
                 SettingsKeys.HomeHotkey,
@@ -293,6 +302,7 @@ public sealed class SettingsRepository : ISettingsRepository
             SpotifyRefreshToken = settings.SpotifyRefreshToken,
             SpotifyTokenExpiresAt = settings.SpotifyTokenExpiresAt,
             SpotifyConnectedUserDisplayName = settings.SpotifyConnectedUserDisplayName,
+            SpotifyTokenDecryptionFailed = settings.SpotifyTokenDecryptionFailed,
             EnabledCategorySlotKeys = new Dictionary<SlotKey, bool>(settings.EnabledCategorySlotKeys),
             EnabledSnippetSlotKeys = new Dictionary<SlotKey, bool>(settings.EnabledSnippetSlotKeys),
             HomeHotkey = settings.HomeHotkey,

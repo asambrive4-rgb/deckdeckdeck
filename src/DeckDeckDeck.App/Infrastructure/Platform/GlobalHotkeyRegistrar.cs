@@ -1,4 +1,4 @@
-// 역할: 윈도우 API를 이용해 프로그램 외부에서도 반응하는 시스템 단축키를 등록하고 관리합니다.
+// 역할: 윈도우 API를 이용해 프로그램 외부에서도 반응하는 시스템 단축키를 등록하고 세션 전환·키 업 누락 시에도 눌림 상태를 안전하게 복구합니다.
 using DeckDeckDeck.App.Data;
 using DeckDeckDeck.App.Infrastructure.Gateways;
 using DeckDeckDeck.App.Infrastructure.Persistence;
@@ -7,6 +7,7 @@ using DeckDeckDeck.App.Infrastructure.Storage;
 using DeckDeckDeck.App.Models;
 using DeckDeckDeck.App.UseCases;
 using DeckDeckDeck.App.UseCases.Ports;
+using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using DeckDeckDeck.App.Native;
@@ -31,6 +32,7 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private CancellationTokenSource? _homeLongPressCancellation;
     private bool _suppressHomeHotkeyUntilRelease;
+    private bool _sessionSwitchSubscribed;
     private User32.LowLevelKeyboardProc? _keyboardHookCallback;
     private IntPtr _keyboardHookHandle;
     private HwndSource? _source;
@@ -77,6 +79,7 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
         }
 
         _source.AddHook(WndProc);
+        SubscribeSessionSwitch();
 
         var failures = new List<string>();
         foreach (var (slotKey, virtualKey) in GetRegisteredHotkeys())
@@ -108,6 +111,8 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
 
     public void Dispose()
     {
+        UnsubscribeSessionSwitch();
+
         foreach (var id in _registeredIds)
         {
             User32.UnregisterHotKey(_windowHandle, id);
@@ -134,6 +139,44 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
         }
 
         _windowHandle = IntPtr.Zero;
+    }
+
+    private void SubscribeSessionSwitch()
+    {
+        if (_sessionSwitchSubscribed)
+        {
+            return;
+        }
+
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+        _sessionSwitchSubscribed = true;
+    }
+
+    private void UnsubscribeSessionSwitch()
+    {
+        if (!_sessionSwitchSubscribed)
+        {
+            return;
+        }
+
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        _sessionSwitchSubscribed = false;
+    }
+
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        ResetTransientKeyState();
+    }
+
+    internal void ResetTransientKeyState()
+    {
+        _hookFallbackKeysDown.Clear();
+        CancelHomeLongPressTracking();
+    }
+
+    internal void RegisterHookFallbackForTests(uint virtualKey, SlotKey slotKey)
+    {
+        _hookFallbackHotkeysByVirtualKey[virtualKey] = slotKey;
     }
 
     private IntPtr WndProc(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -197,35 +240,59 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
             return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
         }
 
-        var virtualKey = keyboardInput.VirtualKeyCode;
-
-        if (message is Win32Constants.WmKeyup or Win32Constants.WmSyskeyup)
+        if (HandleHookFallbackKeyEvent(message, keyboardInput.VirtualKeyCode))
         {
-            _hookFallbackKeysDown.Remove(virtualKey);
-            if (virtualKey is Win32Constants.VkControl
-                or Win32Constants.VkLControl
-                or Win32Constants.VkRControl
-                or Win32Constants.VkNumpad0)
-            {
-                CancelHomeLongPressTracking();
-            }
-
-            return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
-        }
-
-        if (message is Win32Constants.WmKeydown or Win32Constants.WmSyskeydown
-            && TryGetHookFallbackSlotKey(virtualKey, out var slotKey))
-        {
-            if (_hookFallbackKeysDown.Add(virtualKey))
-            {
-                RaiseHotkeyPressed(slotKey);
-            }
-
             return new IntPtr(1);
         }
 
         return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
     }
+
+    internal bool HandleHookFallbackKeyEvent(int message, uint virtualKey)
+    {
+        if (message is Win32Constants.WmKeyup or Win32Constants.WmSyskeyup)
+        {
+            _hookFallbackKeysDown.Remove(virtualKey);
+            if (IsControlVirtualKey(virtualKey))
+            {
+                // Ctrl 키가 올라오면 모든 보조 단축키 조합이 끝나므로, 누락된 키업으로 인한 고착 상태를 함께 정리한다.
+                _hookFallbackKeysDown.Clear();
+                CancelHomeLongPressTracking();
+            }
+            else if (virtualKey == Win32Constants.VkNumpad0)
+            {
+                CancelHomeLongPressTracking();
+            }
+
+            return false;
+        }
+
+        if (message is Win32Constants.WmKeydown or Win32Constants.WmSyskeydown)
+        {
+            if (!_isKeyDown(Win32Constants.VkControl))
+            {
+                _hookFallbackKeysDown.Clear();
+                return false;
+            }
+
+            if (TryGetHookFallbackSlotKey(virtualKey, out var slotKey))
+            {
+                if (_hookFallbackKeysDown.Add(virtualKey))
+                {
+                    RaiseHotkeyPressed(slotKey);
+                }
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsControlVirtualKey(uint virtualKey) =>
+        virtualKey is Win32Constants.VkControl
+            or Win32Constants.VkLControl
+            or Win32Constants.VkRControl;
 
     private bool TryGetHookFallbackSlotKey(uint virtualKey, out SlotKey slotKey)
     {
@@ -234,9 +301,9 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
             return false;
         }
 
-        return IsKeyDown(Win32Constants.VkControl)
-            && !IsKeyDown(Win32Constants.VkShift)
-            && !IsKeyDown(Win32Constants.VkMenu);
+        return _isKeyDown(Win32Constants.VkControl)
+            && !_isKeyDown(Win32Constants.VkShift)
+            && !_isKeyDown(Win32Constants.VkMenu);
     }
 
     internal void RaiseHotkeyPressed(SlotKey slotKey)

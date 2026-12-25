@@ -27,6 +27,8 @@ public sealed class AppSettings
 
     public string SpotifyConnectedUserDisplayName { get; set; } = string.Empty;
 
+    public bool SpotifyTokenDecryptionFailed { get; set; }
+
     public Dictionary<SlotKey, bool> EnabledCategorySlotKeys { get; set; } =
         SlotKeyCatalog.All.ToDictionary(slotKey => slotKey, _ => true);
 

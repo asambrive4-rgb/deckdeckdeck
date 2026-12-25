@@ -51,7 +51,11 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         var settings = _settingsService.Load();
         if (!IsConnected(settings))
         {
-            return new SpotifyMediaActionGatewayResult(false, "Spotify를 다시 연결해 주세요.");
+            return new SpotifyMediaActionGatewayResult(
+                false,
+                settings.SpotifyTokenDecryptionFailed
+                    ? "저장된 Spotify 인증 정보를 읽지 못했습니다. 설정에서 다시 연결해 주세요."
+                    : "Spotify를 다시 연결해 주세요.");
         }
 
         var tokenResult = await GetValidAccessTokenAsync(settings, cancellationToken);

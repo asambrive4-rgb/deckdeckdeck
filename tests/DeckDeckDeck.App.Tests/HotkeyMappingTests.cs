@@ -162,6 +162,51 @@ public sealed class HotkeyMappingTests
         Assert.Equal(["pressed:Numpad1"], events);
     }
 
+    [Fact]
+    public void HookFallbackRecoversAfterMissedKeyUpWhenControlReleased()
+    {
+        var keysDown = new HashSet<int> { Win32Constants.VkControl };
+        using var service = CreateTestGlobalHotkeyRegistrar(keysDown);
+        const uint numpad1Vk = (uint)Win32Constants.VkNumpad0 + 1;
+        service.RegisterHookFallbackForTests(numpad1Vk, SlotKey.Numpad1);
+
+        var pressed = new List<SlotKey>();
+        service.HotkeyPressed += (_, e) => pressed.Add(e.SlotKey);
+
+        Assert.True(service.HandleHookFallbackKeyEvent(Win32Constants.WmKeydown, numpad1Vk));
+        // 키 반복은 차단
+        Assert.True(service.HandleHookFallbackKeyEvent(Win32Constants.WmKeydown, numpad1Vk));
+        Assert.Single(pressed);
+
+        // Numpad1 키업이 누락된 채 Ctrl만 떼어도 눌림 상태가 복구되어야 함
+        keysDown.Remove(Win32Constants.VkControl);
+        service.HandleHookFallbackKeyEvent(Win32Constants.WmKeyup, Win32Constants.VkLControl);
+
+        keysDown.Add(Win32Constants.VkControl);
+        Assert.True(service.HandleHookFallbackKeyEvent(Win32Constants.WmKeydown, numpad1Vk));
+        Assert.Equal([SlotKey.Numpad1, SlotKey.Numpad1], pressed);
+    }
+
+    [Fact]
+    public void HookFallbackRecoversAfterSessionReset()
+    {
+        var keysDown = new HashSet<int> { Win32Constants.VkControl };
+        using var service = CreateTestGlobalHotkeyRegistrar(keysDown);
+        const uint numpad2Vk = (uint)Win32Constants.VkNumpad0 + 2;
+        service.RegisterHookFallbackForTests(numpad2Vk, SlotKey.Numpad2);
+
+        var pressed = new List<SlotKey>();
+        service.HotkeyPressed += (_, e) => pressed.Add(e.SlotKey);
+
+        Assert.True(service.HandleHookFallbackKeyEvent(Win32Constants.WmKeydown, numpad2Vk));
+        Assert.Single(pressed);
+
+        service.ResetTransientKeyState();
+
+        Assert.True(service.HandleHookFallbackKeyEvent(Win32Constants.WmKeydown, numpad2Vk));
+        Assert.Equal([SlotKey.Numpad2, SlotKey.Numpad2], pressed);
+    }
+
     private static GlobalHotkeyRegistrar CreateTestGlobalHotkeyRegistrar(
         ISet<int> keysDown,
         Func<TimeSpan, CancellationToken, Task>? delayAsync = null)

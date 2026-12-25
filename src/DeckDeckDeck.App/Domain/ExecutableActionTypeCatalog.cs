@@ -47,6 +47,8 @@ public static class ExecutableActionTypeCatalog
             "시스템·편의 · 화면 끄기",
         SnippetActionType.TerminalCommand when TerminalCommandParameterRules.TryParseBluetoothAudioCommand(terminalCommand, out _, allowEmptyTarget: true) =>
             "시스템·편의 · 블루투스",
+        SnippetActionType.TerminalCommand when TerminalCommandParameterRules.IsDefaultBrowserCommand(terminalCommand) =>
+            "시스템·편의 · 기본 브라우저",
         SnippetActionType.TerminalCommand when TerminalCommandParameterRules.IsAdbWirelessConnectCommand(terminalCommand) =>
             "Android · 무선 ADB",
         SnippetActionType.TerminalCommand => "터미널",
@@ -76,7 +78,8 @@ public static class ExecutableActionTypeCatalog
 
     private static bool IsSystemUtilityTerminalCommand(string? terminalCommand) =>
         TerminalCommandParameterRules.IsTurnOffDisplayCommand(terminalCommand)
-        || TerminalCommandParameterRules.TryParseBluetoothAudioCommand(terminalCommand, out _, allowEmptyTarget: true);
+        || TerminalCommandParameterRules.TryParseBluetoothAudioCommand(terminalCommand, out _, allowEmptyTarget: true)
+        || TerminalCommandParameterRules.IsDefaultBrowserCommand(terminalCommand);
 }
 
 /// <summary>

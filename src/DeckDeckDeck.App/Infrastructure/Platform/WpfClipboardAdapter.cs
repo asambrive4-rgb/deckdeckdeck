@@ -1,4 +1,4 @@
-// 역할: WinRT Clipboard(Win+V 기록 비오염) 및 WPF 클립보드 재시도·메모리 스냅샷 복원과 이미지 읽기를 통해 텍스트·파일·이미지를 안정적으로 처리합니다.
+// 역할: WinRT Clipboard(Win+V 기록 비오염) 및 WPF 클립보드 비동기 재시도·메모리 스냅샷 복원·임시 이미지 정리를 통해 텍스트·파일·이미지를 안정적으로 처리합니다.
 using System.Collections.Specialized;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -19,6 +19,9 @@ public sealed class WpfClipboardAdapter : IClipboardAdapter, IClipboardImageRead
     private const int ClipboardCantOpenHResult = unchecked((int)0x800401D0);
     private const int MaxRetryCount = 5;
     private const int RetryDelayMs = 15;
+    private const string TempImageFilePrefix = "deckdeckdeck-clip-";
+    private static readonly TimeSpan StaleTempFileMaxAge = TimeSpan.FromHours(24);
+    private static int _staleCleanupExecuted;
 
     private static readonly string[] SnapshotFormats =
     [
@@ -30,76 +33,27 @@ public sealed class WpfClipboardAdapter : IClipboardAdapter, IClipboardImageRead
         WpfDataFormats.Bitmap
     ];
 
-    public WpfIDataObject? GetDataObject()
-    {
-        return ExecuteWithRetry(() =>
-        {
-            var raw = WpfClipboard.GetDataObject();
-            if (raw is null)
-            {
-                return null;
-            }
+    public WpfIDataObject? GetDataObject() => ExecuteWithRetry(CaptureDataObjectSnapshot);
 
-            // 라이브 OLE 프록시 대신 표준 포맷을 메모리 스냅샷으로 복사해 덮어쓰기 후 지연 렌더링 무효화를 방지한다.
-            var snapshot = new WpfDataObject();
-            var copiedAny = false;
-            foreach (var format in SnapshotFormats)
-            {
-                try
-                {
-                    if (!raw.GetDataPresent(format, autoConvert: false))
-                    {
-                        continue;
-                    }
+    public Task<WpfIDataObject?> GetDataObjectAsync(CancellationToken cancellationToken = default) =>
+        ExecuteWithRetryAsync(CaptureDataObjectSnapshot, cancellationToken);
 
-                    var data = raw.GetData(format, autoConvert: false);
-                    if (data is not null)
-                    {
-                        snapshot.SetData(format, data, autoConvert: false);
-                        copiedAny = true;
-                    }
-                }
-                catch
-                {
-                    // 일부 특수 포맷 읽기 실패는 무시하고 나머지 포맷을 보존한다.
-                }
-            }
+    public void SetText(string text) => ExecuteWithRetry(() => SetTextCore(text));
 
-            return copiedAny ? snapshot : raw;
-        });
-    }
+    public Task SetTextAsync(string text, CancellationToken cancellationToken = default) =>
+        ExecuteWithRetryAsync(() => SetTextCore(text), cancellationToken);
 
-    public void SetText(string text)
-    {
-        ExecuteWithRetry(() =>
-        {
-            if (TrySetTextWithoutHistory(text))
-            {
-                return true;
-            }
+    public void SetDataObject(WpfIDataObject dataObject) =>
+        ExecuteWithRetry(() => SetDataObjectCore(dataObject));
 
-            WpfClipboard.SetText(text, WpfTextDataFormat.UnicodeText);
-            return true;
-        });
-    }
+    public Task SetDataObjectAsync(WpfIDataObject dataObject, CancellationToken cancellationToken = default) =>
+        ExecuteWithRetryAsync(() => SetDataObjectCore(dataObject), cancellationToken);
 
-    public void SetDataObject(WpfIDataObject dataObject)
-    {
-        ExecuteWithRetry(() =>
-        {
-            WpfClipboard.SetDataObject(dataObject, copy: true);
-            return true;
-        });
-    }
+    public void SetFileDropList(string filePath) =>
+        ExecuteWithRetry(() => SetFileDropListCore(filePath));
 
-    public void SetFileDropList(string filePath)
-    {
-        ExecuteWithRetry(() =>
-        {
-            WpfClipboard.SetDataObject(CreateFileDropDataObject(filePath), copy: true);
-            return true;
-        });
-    }
+    public Task SetFileDropListAsync(string filePath, CancellationToken cancellationToken = default) =>
+        ExecuteWithRetryAsync(() => SetFileDropListCore(filePath), cancellationToken);
 
     public string? TryReadImageToTempFile()
     {
@@ -127,14 +81,123 @@ public sealed class WpfClipboardAdapter : IClipboardAdapter, IClipboardImageRead
         });
     }
 
+    private static WpfIDataObject? CaptureDataObjectSnapshot()
+    {
+        var raw = WpfClipboard.GetDataObject();
+        if (raw is null)
+        {
+            return null;
+        }
+
+        // 라이브 OLE 프록시 대신 표준 포맷을 메모리 스냅샷으로 복사해 덮어쓰기 후 지연 렌더링 무효화를 방지한다.
+        var snapshot = new WpfDataObject();
+        var copiedAny = false;
+        foreach (var format in SnapshotFormats)
+        {
+            try
+            {
+                if (!raw.GetDataPresent(format, autoConvert: false))
+                {
+                    continue;
+                }
+
+                var data = raw.GetData(format, autoConvert: false);
+                if (data is not null)
+                {
+                    snapshot.SetData(format, data, autoConvert: false);
+                    copiedAny = true;
+                }
+            }
+            catch
+            {
+                // 일부 특수 포맷 읽기 실패는 무시하고 나머지 포맷을 보존한다.
+            }
+        }
+
+        return copiedAny ? snapshot : raw;
+    }
+
+    private static bool SetTextCore(string text)
+    {
+        if (TrySetTextWithoutHistory(text))
+        {
+            return true;
+        }
+
+        WpfClipboard.SetText(text, WpfTextDataFormat.UnicodeText);
+        return true;
+    }
+
+    private static bool SetDataObjectCore(WpfIDataObject dataObject)
+    {
+        WpfClipboard.SetDataObject(dataObject, copy: true);
+        return true;
+    }
+
+    private static bool SetFileDropListCore(string filePath)
+    {
+        WpfClipboard.SetDataObject(CreateFileDropDataObject(filePath), copy: true);
+        return true;
+    }
+
     private static string SaveBitmapSourceToTempPng(BitmapSource source)
     {
-        var tempPath = Path.Combine(Path.GetTempPath(), $"deckdeckdeck-clip-{Guid.NewGuid():N}.png");
+        var tempDir = GetManagedClipboardTempDirectory();
+        Directory.CreateDirectory(tempDir);
+        TryCleanupStaleTempFilesOnce(tempDir);
+
+        var tempPath = Path.Combine(tempDir, $"{TempImageFilePrefix}{Guid.NewGuid():N}.png");
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(source));
         using var stream = File.Create(tempPath);
         encoder.Save(stream);
         return tempPath;
+    }
+
+    private static string GetManagedClipboardTempDirectory() =>
+        Path.Combine(Path.GetTempPath(), "DeckDeckDeck", "clipboard");
+
+    private static void TryCleanupStaleTempFilesOnce(string managedTempDir)
+    {
+        if (Interlocked.Exchange(ref _staleCleanupExecuted, 1) != 0)
+        {
+            return;
+        }
+
+        var utcNow = DateTime.UtcNow;
+        CleanupStaleTempFiles(managedTempDir, StaleTempFileMaxAge, utcNow);
+        CleanupStaleTempFiles(Path.GetTempPath(), StaleTempFileMaxAge, utcNow);
+    }
+
+    internal static void CleanupStaleTempFiles(string directory, TimeSpan maxAge, DateTime utcNow)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var filePath in Directory.EnumerateFiles(directory, $"{TempImageFilePrefix}*.png"))
+            {
+                try
+                {
+                    var lastWriteUtc = File.GetLastWriteTimeUtc(filePath);
+                    if (utcNow - lastWriteUtc >= maxAge)
+                    {
+                        File.Delete(filePath);
+                    }
+                }
+                catch
+                {
+                    // 사용 중이거나 삭제할 수 없는 임시 파일은 무시한다.
+                }
+            }
+        }
+        catch
+        {
+            // 임시 디렉터리 열거 실패는 클립보드 기능에 영향을 주지 않는다.
+        }
     }
 
     private static string? TryDecodeImageFileToTempPng(string filePath)
@@ -196,6 +259,23 @@ public sealed class WpfClipboardAdapter : IClipboardAdapter, IClipboardImageRead
             catch (COMException ex) when (ex.HResult == ClipboardCantOpenHResult && attempt < MaxRetryCount)
             {
                 Thread.Sleep(RetryDelayMs);
+            }
+        }
+    }
+
+    private static async Task<T> ExecuteWithRetryAsync<T>(Func<T> operation, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return operation();
+            }
+            catch (COMException ex) when (ex.HResult == ClipboardCantOpenHResult && attempt < MaxRetryCount)
+            {
+                // SynchronizationContext를 유지한 채 비동기 대기하여 STA UI 스레드 멈춤을 방지한다.
+                await Task.Delay(RetryDelayMs, cancellationToken);
             }
         }
     }

@@ -186,6 +186,12 @@ public sealed class ExecutableActionEditDraft
         ApplyBluetoothControlDefaults(action, target);
     }
 
+    public void ActivateDefaultBrowser(string? browserKey)
+    {
+        ActionType = SnippetActionType.TerminalCommand;
+        ApplyDefaultBrowserDefaults(browserKey);
+    }
+
     public void ActivateTimer() => SetActionType(SnippetActionType.Timer);
 
     public void ActivateCustomTerminalCommand()
@@ -273,6 +279,14 @@ public sealed class ExecutableActionEditDraft
     public void ApplyBluetoothControlDefaults(BluetoothAudioActionKind action, string? target)
     {
         TerminalCommand = TerminalCommandParameterRules.BuildBluetoothAudioCommand(action, target);
+        TerminalShell = SnippetTerminalShell.Cmd;
+        OpenTerminalWindow = false;
+        RunAsAdministrator = false;
+    }
+
+    public void ApplyDefaultBrowserDefaults(string? browserKey)
+    {
+        TerminalCommand = TerminalCommandParameterRules.BuildDefaultBrowserCommand(browserKey);
         TerminalShell = SnippetTerminalShell.Cmd;
         OpenTerminalWindow = false;
         RunAsAdministrator = false;
@@ -391,6 +405,76 @@ public sealed class ExecutableActionEditDraft
             OpenTerminalWindow,
             TerminalWorkingDirectory,
             AdbDeviceIp);
+    }
+
+    public bool TryBuildPreviewExecutableAction(
+        Guid id,
+        SlotKey? targetSlotKey,
+        Guid? categoryId,
+        out ExecutableAction? action,
+        out string? errorMessage)
+    {
+        action = null;
+        errorMessage = null;
+
+        if (ActionType == SnippetActionType.Folder)
+        {
+            errorMessage = "폴더 슬롯은 테스트 실행 대상이 아닙니다.";
+            return false;
+        }
+
+        string? normalizedUrl = null;
+        switch (ActionType)
+        {
+            case SnippetActionType.PasteText when string.IsNullOrEmpty(Content):
+                errorMessage = "붙여넣을 문구를 입력해 주세요.";
+                return false;
+            case SnippetActionType.LaunchFile when string.IsNullOrWhiteSpace(LaunchPath):
+                errorMessage = "실행할 파일, 폴더 또는 앱 경로를 입력해 주세요.";
+                return false;
+            case SnippetActionType.LaunchUrl:
+                if (!UrlRules.TryNormalize(LaunchUrl, out var normalized))
+                {
+                    errorMessage = "올바른 웹페이지 주소(URL)를 입력해 주세요.";
+                    return false;
+                }
+                normalizedUrl = normalized;
+                break;
+            case SnippetActionType.TerminalCommand when string.IsNullOrWhiteSpace(TerminalCommand):
+                errorMessage = "실행할 터미널 명령어를 입력해 주세요.";
+                return false;
+            case SnippetActionType.RemoteInstall when !RemoteInstallPromptProject && string.IsNullOrWhiteSpace(RemoteInstallProjectPath):
+                errorMessage = "원격설치할 Android 프로젝트 경로를 선택해 주세요.";
+                return false;
+        }
+
+        var displayTitle = string.IsNullOrWhiteSpace(Title) ? "테스트 실행" : Title.Trim();
+        action = new ExecutableAction(
+            id == Guid.Empty ? Guid.NewGuid() : id,
+            displayTitle,
+            Content,
+            ActionType,
+            PasteShortcutMode,
+            LaunchPath,
+            FileActionMode,
+            normalizedUrl ?? LaunchUrl,
+            MediaProvider,
+            MediaCommand,
+            TerminalCommand,
+            TerminalShell,
+            RunAsAdministrator,
+            OpenTerminalWindow,
+            TerminalWorkingDirectory,
+            AdbDeviceIp,
+            targetSlotKey,
+            RemoteInstallProjectPath,
+            RemoteInstallModule,
+            RemoteInstallDeviceKind,
+            RemoteInstallTargetDevice,
+            RemoteInstallLaunchAfterInstall,
+            categoryId,
+            RemoteInstallPromptProject);
+        return true;
     }
 
     public void UpdateAutoIconPreview()

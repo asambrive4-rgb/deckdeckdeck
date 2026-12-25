@@ -498,7 +498,8 @@ internal sealed record AppComposition(
         IBluetoothDeviceControlGateway? bluetoothDeviceControlGateway = null,
         IAndroidRemoteInstallGateway? androidRemoteInstallGateway = null,
         ISettingsRepository? settingsRepository = null,
-        ISnippetRepository? snippetRepository = null)
+        ISnippetRepository? snippetRepository = null,
+        IDefaultBrowserGateway? defaultBrowserGateway = null)
     {
         return new ExecuteSnippetActionUseCase(
             clipboardPasteGateway,
@@ -514,7 +515,8 @@ internal sealed record AppComposition(
             bluetoothDeviceControlGateway: bluetoothDeviceControlGateway ?? new WindowsBluetoothDeviceControlGateway(),
             androidRemoteInstallGateway: androidRemoteInstallGateway ?? new AndroidRemoteInstallGateway(),
             settingsRepository: settingsRepository,
-            snippetRepository: snippetRepository);
+            snippetRepository: snippetRepository,
+            defaultBrowserGateway: defaultBrowserGateway ?? new DefaultBrowserGatewayAdapter());
     }
 
     private static TimeSpan? PromptTimerDuration()

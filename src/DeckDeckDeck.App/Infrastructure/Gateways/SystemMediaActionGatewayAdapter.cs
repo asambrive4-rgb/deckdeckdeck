@@ -12,12 +12,16 @@ public sealed class SystemMediaActionGatewayAdapter : IMediaActionGateway
     private static readonly Guid IidAudioEndpointVolume = new("5CDF2C82-841E-4546-9722-0CF74078229A");
     private const int ClsCtxAll = 23;
     private static readonly TimeSpan SmtcTimeout = TimeSpan.FromMilliseconds(500);
+    private static readonly SemaphoreSlim SmtcManagerLock = new(1, 1);
+    private static GlobalSystemMediaTransportControlsSessionManager? _cachedSmtcManager;
 
     private readonly Func<SnippetMediaCommand, bool> _executeCommand;
+    private readonly Func<SnippetMediaCommand, CancellationToken, Task<bool>> _executeCommandAsync;
 
     public SystemMediaActionGatewayAdapter()
-        : this(ExecuteModernWithFallback)
     {
+        _executeCommand = ExecuteModernWithFallback;
+        _executeCommandAsync = ExecuteModernWithFallbackAsync;
     }
 
     internal SystemMediaActionGatewayAdapter(Func<ushort, bool> sendVirtualKey)
@@ -28,9 +32,15 @@ public sealed class SystemMediaActionGatewayAdapter : IMediaActionGateway
     internal SystemMediaActionGatewayAdapter(Func<SnippetMediaCommand, bool> executeCommand)
     {
         _executeCommand = executeCommand;
+        _executeCommandAsync = (command, _) => Task.FromResult(executeCommand(command));
     }
 
     public bool TryExecute(SnippetMediaCommand command) => _executeCommand(command);
+
+    public Task<bool> TryExecuteAsync(
+        SnippetMediaCommand command,
+        CancellationToken cancellationToken = default) =>
+        _executeCommandAsync(command, cancellationToken);
 
     internal static ushort GetVirtualKey(SnippetMediaCommand command) => command switch
     {
@@ -44,7 +54,12 @@ public sealed class SystemMediaActionGatewayAdapter : IMediaActionGateway
         _ => Win32Constants.VkMediaPlayPause
     };
 
-    private static bool ExecuteModernWithFallback(SnippetMediaCommand command)
+    private static bool ExecuteModernWithFallback(SnippetMediaCommand command) =>
+        Task.Run(() => ExecuteModernWithFallbackAsync(command, CancellationToken.None)).GetAwaiter().GetResult();
+
+    private static async Task<bool> ExecuteModernWithFallbackAsync(
+        SnippetMediaCommand command,
+        CancellationToken cancellationToken)
     {
         // 1순위: 볼륨 제어는 CoreAudio IAudioEndpointVolume 직접 제어 (UIPI/포커스 무관)
         if (command is SnippetMediaCommand.Mute or SnippetMediaCommand.VolumeUp or SnippetMediaCommand.VolumeDown
@@ -55,7 +70,7 @@ public sealed class SystemMediaActionGatewayAdapter : IMediaActionGateway
 
         // 1순위: 재생 제어는 WinRT GlobalSystemMediaTransportControlsSessionManager (UIPI/포커스 무관)
         if (command is SnippetMediaCommand.PlayPause or SnippetMediaCommand.NextTrack or SnippetMediaCommand.PreviousTrack or SnippetMediaCommand.Stop
-            && TryExecuteSmtc(command))
+            && await TryExecuteSmtcAsync(command, cancellationToken).ConfigureAwait(false))
         {
             return true;
         }
@@ -64,35 +79,65 @@ public sealed class SystemMediaActionGatewayAdapter : IMediaActionGateway
         return SendVirtualKey(GetVirtualKey(command));
     }
 
-    private static bool TryExecuteSmtc(SnippetMediaCommand command)
+    private static async Task<bool> TryExecuteSmtcAsync(
+        SnippetMediaCommand command,
+        CancellationToken cancellationToken)
     {
         try
         {
-            return Task.Run(async () =>
+            var manager = await GetOrRequestSmtcManagerAsync(cancellationToken).ConfigureAwait(false);
+            var session = manager?.GetCurrentSession();
+            if (session is null)
             {
-                var manager = await GlobalSystemMediaTransportControlsSessionManager
-                    .RequestAsync()
-                    .AsTask()
-                    .WaitAsync(SmtcTimeout);
-                var session = manager?.GetCurrentSession();
-                if (session is null)
-                {
-                    return false;
-                }
+                return false;
+            }
 
-                return command switch
-                {
-                    SnippetMediaCommand.PlayPause => await session.TryTogglePlayPauseAsync().AsTask().WaitAsync(SmtcTimeout),
-                    SnippetMediaCommand.NextTrack => await session.TrySkipNextAsync().AsTask().WaitAsync(SmtcTimeout),
-                    SnippetMediaCommand.PreviousTrack => await session.TrySkipPreviousAsync().AsTask().WaitAsync(SmtcTimeout),
-                    SnippetMediaCommand.Stop => await session.TryStopAsync().AsTask().WaitAsync(SmtcTimeout),
-                    _ => false
-                };
-            }).GetAwaiter().GetResult();
+            return command switch
+            {
+                SnippetMediaCommand.PlayPause => await session.TryTogglePlayPauseAsync().AsTask().WaitAsync(SmtcTimeout, cancellationToken).ConfigureAwait(false),
+                SnippetMediaCommand.NextTrack => await session.TrySkipNextAsync().AsTask().WaitAsync(SmtcTimeout, cancellationToken).ConfigureAwait(false),
+                SnippetMediaCommand.PreviousTrack => await session.TrySkipPreviousAsync().AsTask().WaitAsync(SmtcTimeout, cancellationToken).ConfigureAwait(false),
+                SnippetMediaCommand.Stop => await session.TryStopAsync().AsTask().WaitAsync(SmtcTimeout, cancellationToken).ConfigureAwait(false),
+                _ => false
+            };
         }
         catch
         {
+            // WinRT 세션 매니저가 무효화된 경우 캐시를 비워 다음 호출에서 재요청하도록 복구
+            Volatile.Write(ref _cachedSmtcManager, null);
             return false;
+        }
+    }
+
+    private static async Task<GlobalSystemMediaTransportControlsSessionManager?> GetOrRequestSmtcManagerAsync(
+        CancellationToken cancellationToken)
+    {
+        var cached = Volatile.Read(ref _cachedSmtcManager);
+        if (cached is not null)
+        {
+            return cached;
+        }
+
+        await SmtcManagerLock.WaitAsync(SmtcTimeout, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            cached = Volatile.Read(ref _cachedSmtcManager);
+            if (cached is not null)
+            {
+                return cached;
+            }
+
+            var requested = await GlobalSystemMediaTransportControlsSessionManager
+                .RequestAsync()
+                .AsTask()
+                .WaitAsync(SmtcTimeout, cancellationToken)
+                .ConfigureAwait(false);
+            Volatile.Write(ref _cachedSmtcManager, requested);
+            return requested;
+        }
+        finally
+        {
+            SmtcManagerLock.Release();
         }
     }
 

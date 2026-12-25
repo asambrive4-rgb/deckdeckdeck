@@ -13,6 +13,14 @@ public sealed class SpotifyConnectionGatewayAdapter : ISpotifyConnectionGateway
     private const string TokenEndpoint = "https://accounts.spotify.com/api/token";
     private const string Scopes = "user-read-playback-state user-modify-playback-state";
 
+    private static readonly HttpClient SharedHttpClient = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(15)
+    };
+
     private readonly HttpClient _httpClient;
     private readonly ISpotifyAuthorizationCallbackListener _callbackListener;
     private readonly IUrlLaunchGateway _urlLaunchService;
@@ -30,7 +38,7 @@ public sealed class SpotifyConnectionGatewayAdapter : ISpotifyConnectionGateway
         ISpotifyAuthorizationCallbackListener? callbackListener)
     {
         _urlLaunchService = urlLaunchService;
-        _httpClient = httpClient ?? new HttpClient();
+        _httpClient = httpClient ?? SharedHttpClient;
         _callbackListener = callbackListener ?? new SpotifyAuthorizationCallbackListener();
     }
 

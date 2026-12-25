@@ -649,6 +649,66 @@
         <Setter Property="Margin" Value="3" />
     </Style>
 
+    <Style x:Key="Deck.SegmentedSwitchBorderStyle" TargetType="{x:Type Border}">
+        <Setter Property="Background" Value="#EAE5DC" />
+        <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Line.Soft}" />
+        <Setter Property="BorderThickness" Value="2" />
+        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="Padding" Value="3" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+    </Style>
+
+    <Style x:Key="Deck.SegmentedSwitchItemStyle" TargetType="{x:Type RadioButton}">
+        <Setter Property="MinHeight" Value="34" />
+        <Setter Property="Padding" Value="10,5" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="2" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{StaticResource Deck.Brush.Text.Secondary}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource Deck.FocusVisualStyle}" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type RadioButton}">
+                    <Border x:Name="SegmentRoot"
+                            Padding="{TemplateBinding Padding}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="10"
+                            SnapsToDevicePixels="True">
+                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="SegmentRoot" Property="Background" Value="#E0D9CE" />
+                            <Setter Property="Foreground" Value="{StaticResource Deck.Brush.Text.Primary}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="SegmentRoot" Property="Background" Value="{StaticResource Deck.Brush.Background.Surface}" />
+                            <Setter TargetName="SegmentRoot" Property="BorderBrush" Value="{StaticResource Deck.Brush.Line.Strong}" />
+                            <Setter Property="Foreground" Value="{StaticResource Deck.Brush.Text.Primary}" />
+                            <Setter Property="FontWeight" Value="Bold" />
+                        </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsChecked" Value="True" />
+                                <Condition Property="IsMouseOver" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="SegmentRoot" Property="Background" Value="{StaticResource Deck.Brush.Background.SurfaceSoft}" />
+                            <Setter TargetName="SegmentRoot" Property="BorderBrush" Value="{StaticResource Deck.Brush.Line.Strong}" />
+                        </MultiTrigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style x:Key="Deck.TerminalPresetButtonStyle"
            BasedOn="{StaticResource Deck.SecondaryButtonStyle}"
            TargetType="{x:Type Button}">

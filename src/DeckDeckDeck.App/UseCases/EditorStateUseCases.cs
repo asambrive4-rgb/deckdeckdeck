@@ -259,7 +259,10 @@ public sealed record AdbSlotIpHint(SlotKey SlotKey, string Title, string IpAddre
 
 public sealed record TransferTargetState(SlotKey SlotKey, string? ExistingTitle);
 
-public sealed record SpotifyConnectionState(bool IsConnected, string? DisplayName = null)
+public sealed record SpotifyConnectionState(
+    bool IsConnected,
+    string? DisplayName = null,
+    bool NeedsReconnection = false)
 {
     public static SpotifyConnectionState FromSettings(AppSettings settings)
     {
@@ -271,6 +274,7 @@ public sealed record SpotifyConnectionState(bool IsConnected, string? DisplayNam
             isConnected,
             string.IsNullOrWhiteSpace(settings.SpotifyConnectedUserDisplayName)
                 ? null
-                : settings.SpotifyConnectedUserDisplayName);
+                : settings.SpotifyConnectedUserDisplayName,
+            NeedsReconnection: !isConnected && settings.SpotifyTokenDecryptionFailed);
     }
 }

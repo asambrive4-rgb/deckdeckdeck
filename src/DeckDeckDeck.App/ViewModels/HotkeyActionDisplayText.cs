@@ -30,6 +30,11 @@ internal static class HotkeyActionDisplayText
                     out var btCommand,
                     allowEmptyTarget: true) =>
                 GetBluetoothSummary(btCommand),
+            SnippetActionType.TerminalCommand when TerminalCommandParameterRules.TryParseDefaultBrowserCommand(
+                    action.TerminalCommand,
+                    out var browserPreset,
+                    allowEmptyTarget: true) =>
+                $"기본 브라우저 전환: {browserPreset.SearchName}",
             SnippetActionType.TerminalCommand when TerminalCommandParameterRules.IsAdbWirelessConnectCommand(action.TerminalCommand) =>
                 string.IsNullOrWhiteSpace(action.AdbDeviceIp)
                     ? "무선 ADB 연결 (실행 시 IP·포트 입력)"

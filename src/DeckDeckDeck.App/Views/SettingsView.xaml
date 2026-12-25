@@ -8,25 +8,26 @@
     </UserControl.Resources>
 
     <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-
         <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel>
-            <CheckBox Margin="0,0,0,14"
-                      Content="단축키로 열 때 창을 앞으로 표시"
-                      Style="{StaticResource Deck.CheckBoxStyle}"
-                      IsChecked="{Binding BringWindowToFrontOnHotkey}" />
-            <CheckBox Margin="0,0,0,14"
-                      Content="붙여넣은 후 창 숨기기"
-                      Style="{StaticResource Deck.CheckBoxStyle}"
-                      IsChecked="{Binding AutoHideAfterPaste}" />
-            <CheckBox Margin="0,0,0,22"
-                      Content="붙여넣은 후 클립보드 복원"
-                      Style="{StaticResource Deck.CheckBoxStyle}"
-                      IsChecked="{Binding RestoreClipboardAfterPaste}" />
+            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                       Text="일반 동작" />
+            <Border Margin="0,0,0,18"
+                    Style="{StaticResource Deck.InfoPanelBorderStyle}">
+                <StackPanel>
+                    <CheckBox Margin="0,0,0,10"
+                              Content="단축키로 열 때 창을 앞으로 표시"
+                              Style="{StaticResource Deck.CheckBoxStyle}"
+                              IsChecked="{Binding BringWindowToFrontOnHotkey}" />
+                    <CheckBox Margin="0,0,0,10"
+                              Content="붙여넣은 후 창 숨기기"
+                              Style="{StaticResource Deck.CheckBoxStyle}"
+                              IsChecked="{Binding AutoHideAfterPaste}" />
+                    <CheckBox Content="붙여넣은 후 클립보드 복원"
+                              Style="{StaticResource Deck.CheckBoxStyle}"
+                              IsChecked="{Binding RestoreClipboardAfterPaste}" />
+                </StackPanel>
+            </Border>
 
             <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
                        Text="시작프로그램" />
@@ -147,6 +148,7 @@
                         <Button Margin="0,10,0,0"
                                 HorizontalAlignment="Left"
                                 Command="{Binding StartSpotifyConnectionCommand}"
+                                IsEnabled="{Binding IsNotSpotifyConnectionBusy}"
                                 Style="{StaticResource Deck.SecondaryButtonStyle}"
                                 Content="연결 시작" />
                         <Border Margin="0,12,0,0"
@@ -180,14 +182,17 @@
                     <WrapPanel>
                         <Button Margin="0,0,8,8"
                                 Command="{Binding ChooseBackupFolderCommand}"
+                                IsEnabled="{Binding IsNotBusy}"
                                 Style="{StaticResource Deck.SecondaryButtonStyle}"
                                 Content="폴더 선택" />
                         <Button Margin="0,0,8,8"
                                 Command="{Binding CreateManualBackupCommand}"
+                                IsEnabled="{Binding IsNotBusy}"
                                 Style="{StaticResource Deck.SecondaryButtonStyle}"
                                 Content="즉시 백업" />
                         <Button Margin="0,0,8,8"
                                 Command="{Binding RestoreBackupCommand}"
+                                IsEnabled="{Binding IsNotBusy}"
                                 Style="{StaticResource Deck.DangerButtonStyle}"
                                 Content="백업 ZIP 복원" />
                     </WrapPanel>
@@ -276,24 +281,5 @@
                        TextWrapping="Wrap" />
             </StackPanel>
         </ScrollViewer>
-
-        <Grid Grid.Row="1"
-              Style="{StaticResource Deck.FooterActionsGridStyle}">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <Button Grid.Column="1"
-                    Margin="0,0,8,0"
-                    Command="{Binding BackCommand}"
-                    Style="{StaticResource Deck.FooterButtonStyle}"
-                    Content="뒤로" />
-            <Button Grid.Column="2"
-                    Command="{Binding SaveCommand}"
-                    Style="{StaticResource Deck.PrimaryFooterButtonStyle}"
-                    Content="저장" />
-        </Grid>
     </Grid>
 </UserControl>

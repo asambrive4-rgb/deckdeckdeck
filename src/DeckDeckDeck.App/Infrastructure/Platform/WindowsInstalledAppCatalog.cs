@@ -1,4 +1,4 @@
-// 역할: 윈도우에 설치된 앱(Microsoft Store/UWP 앱 및 데스크톱 앱) 목록을 shell:AppsFolder에서 조회하는 카탈로그입니다.
+// 역할: 윈도우에 설치된 앱(Microsoft Store/UWP 앱 및 데스크톱 앱) 목록을 shell:AppsFolder에서 조회하고 단기 캐시로 반복 열거 비용을 줄이는 카탈로그입니다.
 using System.Runtime.InteropServices;
 
 namespace DeckDeckDeck.App.Infrastructure.Platform;
@@ -10,7 +10,55 @@ public sealed record InstalledAppEntry(
 
 public static class WindowsInstalledAppCatalog
 {
-    public static IReadOnlyList<InstalledAppEntry> GetInstalledApps()
+    private static readonly TimeSpan DefaultCacheTtl = TimeSpan.FromSeconds(60);
+    private static readonly object CacheLock = new();
+    private static IReadOnlyList<InstalledAppEntry>? _cachedEntries;
+    private static DateTime _cachedAtUtc = DateTime.MinValue;
+
+    public static IReadOnlyList<InstalledAppEntry> GetInstalledApps(bool forceRefresh = false) =>
+        GetInstalledAppsCore(forceRefresh, EnumerateInstalledAppsFromShell, static () => DateTime.UtcNow, DefaultCacheTtl);
+
+    internal static IReadOnlyList<InstalledAppEntry> GetInstalledAppsCore(
+        bool forceRefresh,
+        Func<IReadOnlyList<InstalledAppEntry>> loader,
+        Func<DateTime> utcNowProvider,
+        TimeSpan cacheTtl)
+    {
+        var now = utcNowProvider();
+        if (!forceRefresh)
+        {
+            lock (CacheLock)
+            {
+                if (_cachedEntries is not null && now - _cachedAtUtc < cacheTtl)
+                {
+                    return _cachedEntries;
+                }
+            }
+        }
+
+        var loaded = loader();
+        if (loaded.Count > 0)
+        {
+            lock (CacheLock)
+            {
+                _cachedEntries = loaded;
+                _cachedAtUtc = utcNowProvider();
+            }
+        }
+
+        return loaded;
+    }
+
+    internal static void ClearCache()
+    {
+        lock (CacheLock)
+        {
+            _cachedEntries = null;
+            _cachedAtUtc = DateTime.MinValue;
+        }
+    }
+
+    private static IReadOnlyList<InstalledAppEntry> EnumerateInstalledAppsFromShell()
     {
         var shellType = Type.GetTypeFromProgID("Shell.Application");
         if (shellType is null)

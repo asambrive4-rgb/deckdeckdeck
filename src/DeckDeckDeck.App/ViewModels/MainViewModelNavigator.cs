@@ -1,6 +1,9 @@
-// 역할: 메인 화면에서 홈, 카테고리, 설정 화면 등으로의 화면 이동 및 뒤로 가기 흐름을 제어합니다.
+// 역할: 메인 화면에서 홈, 카테고리, 설정 화면 등으로의 화면 이동 및 뒤로 가기, 외부 파일·URL 드롭 등록 흐름을 제어합니다.
+using System.IO;
+using DeckDeckDeck.App.Domain;
 using DeckDeckDeck.App.Models;
 using DeckDeckDeck.App.UseCases;
+using DeckDeckDeck.App.UseCases.Ports;
 
 namespace DeckDeckDeck.App.ViewModels;
 
@@ -275,7 +278,8 @@ internal sealed class MainViewModelNavigator
             () => ShowSettings(() => OpenContainerById(categoryId, parentSnippetId)),
             (cat, slotKey, snippet) => EditSnippet(cat, currentFolder, slotKey, snippet),
             OpenFolder,
-            (source, target) => ReorderSnippet(categoryId, parentSnippetId, source, target));
+            (source, target) => ReorderSnippet(categoryId, parentSnippetId, source, target),
+            (slotKey, payload) => HandleExternalDropToSnippet(categoryId, parentSnippetId, slotKey, payload));
         AddCategoryToCache(category.Id, parentSnippetId, created);
         return created;
     }
@@ -374,6 +378,129 @@ internal sealed class MainViewModelNavigator
         {
             _showStatus("실행 항목 이동에 실패했습니다.");
         }
+    }
+
+    private void HandleExternalDropToSnippet(
+        Guid categoryId,
+        Guid? parentSnippetId,
+        SlotKey slotKey,
+        ExternalSlotDropPayload payload)
+    {
+        try
+        {
+            SnippetSaveData saveData;
+            if (payload.Kind == ExternalSlotDropKind.FileOrFolder)
+            {
+                var path = payload.Value.Trim();
+                var title = DeriveDropFileTitle(path);
+                var autoIcon = _dependencies.SnippetImageResolver?.PrepareAutoIcon(
+                    SnippetActionType.LaunchFile,
+                    path,
+                    null);
+                saveData = new SnippetSaveData(
+                    Title: title,
+                    Content: string.Empty,
+                    Description: string.Empty,
+                    ImagePath: null,
+                    ThumbnailPath: null,
+                    ActionType: SnippetActionType.LaunchFile,
+                    LaunchPath: path,
+                    SlotImageMode: SlotImageMode.Auto,
+                    AutoIcon: autoIcon,
+                    LaunchUrl: null,
+                    MediaProvider: null,
+                    MediaCommand: null,
+                    PasteShortcutMode: PasteShortcutMode.CtrlV,
+                    TerminalCommand: null,
+                    TerminalShell: null,
+                    RunAsAdministrator: false,
+                    FileActionMode: FileActionMode.Launch);
+            }
+            else
+            {
+                if (!UrlRules.TryNormalize(payload.Value, out var normalizedUrl))
+                {
+                    _showStatus("올바른 웹페이지 주소(URL)가 아닙니다.");
+                    return;
+                }
+
+                var title = DeriveDropUrlTitle(normalizedUrl);
+                saveData = new SnippetSaveData(
+                    Title: title,
+                    Content: string.Empty,
+                    Description: string.Empty,
+                    ImagePath: null,
+                    ThumbnailPath: null,
+                    ActionType: SnippetActionType.LaunchUrl,
+                    LaunchPath: null,
+                    SlotImageMode: SlotImageMode.Auto,
+                    AutoIcon: null,
+                    LaunchUrl: normalizedUrl,
+                    MediaProvider: null,
+                    MediaCommand: null,
+                    PasteShortcutMode: PasteShortcutMode.CtrlV,
+                    TerminalCommand: null,
+                    TerminalShell: null,
+                    RunAsAdministrator: false,
+                    FileActionMode: FileActionMode.Launch);
+            }
+
+            var result = _dependencies.SaveSnippetUseCase.Execute(
+                new SaveSnippetRequest(
+                    categoryId,
+                    slotKey,
+                    SnippetId: null,
+                    IsSlotEnabled: true,
+                    OriginalIsSlotEnabled: true,
+                    saveData,
+                    parentSnippetId));
+
+            if (!result.Succeeded || result.Snippet is null)
+            {
+                _showStatus(result.ErrorMessage ?? "드롭한 항목을 슬롯에 등록하지 못했습니다.");
+                return;
+            }
+
+            InvalidateCategoryCache();
+            OpenContainerById(categoryId, parentSnippetId);
+            _showStatus($"슬롯 {slotKey.GetDisplayText()}에 '{result.Snippet.Title}' 추가됨.");
+        }
+        catch (Exception)
+        {
+            _showStatus("드롭한 항목을 슬롯에 등록하지 못했습니다.");
+        }
+    }
+
+    private static string DeriveDropFileTitle(string path)
+    {
+        var trimmed = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (Directory.Exists(trimmed))
+        {
+            var dirName = Path.GetFileName(trimmed);
+            return string.IsNullOrWhiteSpace(dirName) ? trimmed : dirName;
+        }
+
+        var fileName = Path.GetFileNameWithoutExtension(trimmed);
+        if (!string.IsNullOrWhiteSpace(fileName))
+        {
+            return fileName;
+        }
+
+        var fallback = Path.GetFileName(trimmed);
+        return string.IsNullOrWhiteSpace(fallback) ? trimmed : fallback;
+    }
+
+    private static string DeriveDropUrlTitle(string normalizedUrl)
+    {
+        if (Uri.TryCreate(normalizedUrl, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.Host))
+        {
+            var host = uri.Host;
+            return host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) && host.Length > 4
+                ? host[4..]
+                : host;
+        }
+
+        return normalizedUrl;
     }
 
     private bool TryShowCachedCategory(Guid categoryId, Guid? parentSnippetId)

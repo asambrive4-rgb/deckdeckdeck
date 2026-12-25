@@ -1,4 +1,4 @@
-// 역할: 터미널 명령어 내의 동적 입력 변수({변수명}), 무선 ADB 연결/페어링, 화면 끄기 및 블루투스 오디오 연결/해제 명령을 추출·판별·치환하는 규칙을 담당합니다.
+// 역할: 터미널 명령어 내의 동적 입력 변수({변수명}), 무선 ADB 연결/페어링, 화면 끄기, 블루투스 오디오 연결/해제 및 기본 브라우저 전환 명령을 추출·판별·치환하는 규칙을 담당합니다.
 using System.Text.RegularExpressions;
 
 namespace DeckDeckDeck.App.Domain;
@@ -13,6 +13,11 @@ public sealed record BluetoothAudioCommand(
     BluetoothAudioActionKind Action,
     string Target);
 
+public sealed record DefaultBrowserPreset(
+    string Key,
+    string SearchName,
+    string Label);
+
 /// <summary>
 /// Terminal command placeholders use <c>{{Name}}</c> syntax.
 /// Names are taken as written (trimmed). First occurrence order is preserved.
@@ -24,6 +29,18 @@ public static partial class TerminalCommandParameterRules
     public const string DuplicateParameterNameMessage = "이미 추가된 값 이름입니다.";
 
     public const string BluetoothAudioCommandPrefix = "bt-audio";
+    public const string DefaultBrowserCommandPrefix = "default-browser";
+
+    public static readonly IReadOnlyList<DefaultBrowserPreset> DefaultBrowserPresets =
+    [
+        new("chrome", "Google Chrome", "Google Chrome (크롬)"),
+        new("edge", "Microsoft Edge", "Microsoft Edge (엣지)"),
+        new("firefox", "Firefox", "Firefox (파이어폭스)"),
+        new("brave", "Brave", "Brave (브레이브)"),
+        new("whale", "Whale", "Whale (네이버 웨일)"),
+        new("vivaldi", "Vivaldi", "Vivaldi (비발디)"),
+        new("opera", "Opera", "Opera (오페라)")
+    ];
 
     public const string AdbIpParameterName = "IP";
     public const string AdbPortParameterName = "Port";
@@ -209,6 +226,62 @@ public static partial class TerminalCommandParameterRules
         return false;
     }
 
+    public static string BuildDefaultBrowserCommand(string? browserKey)
+    {
+        var preset = FindDefaultBrowserPreset(browserKey) ?? DefaultBrowserPresets[0];
+        return $"{DefaultBrowserCommandPrefix} {preset.Key}";
+    }
+
+    public static DefaultBrowserPreset? FindDefaultBrowserPreset(string? keyOrName)
+    {
+        if (string.IsNullOrWhiteSpace(keyOrName))
+        {
+            return null;
+        }
+
+        var normalized = keyOrName.Trim();
+        return DefaultBrowserPresets.FirstOrDefault(p =>
+            string.Equals(p.Key, normalized, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(p.SearchName, normalized, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static bool IsDefaultBrowserCommand(string? command) =>
+        TryParseDefaultBrowserCommand(command, out _, allowEmptyTarget: true);
+
+    public static bool TryParseDefaultBrowserCommand(
+        string? command,
+        out DefaultBrowserPreset preset,
+        bool allowEmptyTarget = false)
+    {
+        preset = DefaultBrowserPresets[0];
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return false;
+        }
+
+        var trimmed = command.Trim();
+        if (!trimmed.StartsWith(DefaultBrowserCommandPrefix, StringComparison.OrdinalIgnoreCase)
+            || (trimmed.Length > DefaultBrowserCommandPrefix.Length && !char.IsWhiteSpace(trimmed[DefaultBrowserCommandPrefix.Length])))
+        {
+            return false;
+        }
+
+        var rest = trimmed[DefaultBrowserCommandPrefix.Length..].Trim();
+        if (rest.Length == 0)
+        {
+            return allowEmptyTarget;
+        }
+
+        var matched = FindDefaultBrowserPreset(rest);
+        if (matched is not null)
+        {
+            preset = matched;
+            return true;
+        }
+
+        return false;
+    }
+
     public static bool IsTurnOffDisplayCommand(string? command) =>
         !string.IsNullOrWhiteSpace(command)
         && command.Contains("0xF170", StringComparison.OrdinalIgnoreCase)
@@ -388,7 +461,7 @@ public static partial class TerminalCommandParameterRules
     }
 
     public static IReadOnlyList<string> ExtractParameterNames(string? command) =>
-        string.IsNullOrWhiteSpace(command) || IsBluetoothAudioCommand(command)
+        string.IsNullOrWhiteSpace(command) || IsBluetoothAudioCommand(command) || IsDefaultBrowserCommand(command)
             ? []
             : PlaceholderRegex().Matches(command)
                 .Select(m => m.Groups[1].Value.Trim())

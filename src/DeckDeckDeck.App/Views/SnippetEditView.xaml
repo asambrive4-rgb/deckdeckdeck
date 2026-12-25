@@ -41,6 +41,24 @@
 
                         <StackPanel Style="{StaticResource Deck.FieldGroupSpacedStyle}">
                             <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                                       Text="슬롯 유형" />
+                            <Border Style="{StaticResource Deck.SegmentedSwitchBorderStyle}">
+                                <UniformGrid Columns="2">
+                                    <RadioButton Content="실행 항목"
+                                                 GroupName="SnippetSlotKind"
+                                                 IsChecked="{Binding IsActionSlotMode, Mode=TwoWay}"
+                                                 Style="{StaticResource Deck.SegmentedSwitchItemStyle}" />
+                                    <RadioButton Content="폴더 (하위 모음)"
+                                                 GroupName="SnippetSlotKind"
+                                                 IsChecked="{Binding IsFolderAction, Mode=TwoWay}"
+                                                 Style="{StaticResource Deck.SegmentedSwitchItemStyle}" />
+                                </UniformGrid>
+                            </Border>
+                        </StackPanel>
+
+                        <StackPanel Style="{StaticResource Deck.FieldGroupSpacedStyle}"
+                                    Visibility="{Binding IsActionSlotMode, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
                                        Text="실행 타입" />
                             <UniformGrid Columns="3" Margin="-3,0,-3,-3">
                                 <RadioButton Content="붙여넣기"
@@ -68,12 +86,6 @@
                                              IsChecked="{Binding IsAndroidAction, Mode=TwoWay}"
                                              Style="{StaticResource Deck.ActionTypeToggleStyle}" />
                             </UniformGrid>
-                            <RadioButton Margin="0,6,0,0"
-                                         MinHeight="36"
-                                         Content="폴더 (하위 스니펫 모음)"
-                                         GroupName="SnippetActionType"
-                                         IsChecked="{Binding IsFolderAction, Mode=TwoWay}"
-                                         Style="{StaticResource Deck.ActionTypeToggleStyle}" />
                         </StackPanel>
                     </StackPanel>
                 </Border>
@@ -220,12 +232,12 @@
                                        Visibility="{Binding ShowSpotifyMediaConnectionNotice, Converter={StaticResource BooleanToVisibilityConverter}}" />
                         </StackPanel>
 
-                        <!-- 4. 시스템 · 편의 (화면 끄기 / 블루투스 / 타이머) -->
+                        <!-- 4. 시스템 · 편의 (화면 끄기 / 블루투스 / 기본 브라우저 / 타이머) -->
                         <StackPanel Style="{StaticResource Deck.FieldGroupStyle}"
                                     Visibility="{Binding IsSystemUtilityAction, Converter={StaticResource BooleanToVisibilityConverter}}">
                             <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
                                        Text="기능 선택" />
-                            <UniformGrid Columns="3" Margin="-3,0,-3,10">
+                            <UniformGrid Columns="2" Margin="-3,0,-3,10">
                                 <RadioButton Content="화면 끄기"
                                              GroupName="SnippetSystemSubMode"
                                              IsChecked="{Binding IsTurnOffDisplayPresetActive, Mode=TwoWay}"
@@ -234,11 +246,53 @@
                                              GroupName="SnippetSystemSubMode"
                                              IsChecked="{Binding IsBluetoothPresetActive, Mode=TwoWay}"
                                              Style="{StaticResource Deck.SubModeToggleStyle}" />
+                                <RadioButton Content="기본 브라우저"
+                                             GroupName="SnippetSystemSubMode"
+                                             IsChecked="{Binding IsDefaultBrowserPresetActive, Mode=TwoWay}"
+                                             Style="{StaticResource Deck.SubModeToggleStyle}" />
                                 <RadioButton Content="타이머"
                                              GroupName="SnippetSystemSubMode"
                                              IsChecked="{Binding IsTimerMode, Mode=TwoWay}"
                                              Style="{StaticResource Deck.SubModeToggleStyle}" />
                             </UniformGrid>
+
+                            <!-- 기본 브라우저 카드 -->
+                            <Border Margin="0,2,0,4"
+                                    Padding="12,10"
+                                    CornerRadius="12"
+                                    BorderThickness="1"
+                                    BorderBrush="{StaticResource Deck.Brush.Line.Soft}"
+                                    Background="{StaticResource Deck.Brush.Background.Surface}"
+                                    Visibility="{Binding IsDefaultBrowserPresetActive, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                                               Text="전환할 브라우저" />
+                                    <ComboBox Margin="0,4,0,8"
+                                              ItemsSource="{Binding DefaultBrowserOptions}"
+                                              SelectedValuePath="Key"
+                                              SelectedValue="{Binding SelectedDefaultBrowserKey, Mode=TwoWay}"
+                                              DisplayMemberPath="Label"
+                                              Style="{StaticResource Deck.ComboBoxStyle}" />
+                                    <TextBlock Margin="0,2,0,2"
+                                               FontSize="11.5"
+                                               TextWrapping="Wrap"
+                                               Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                                               Text="• 실행 시 선택한 브라우저 이름을 클립보드에 복사합니다." />
+                                    <TextBlock Margin="0,2,0,6"
+                                               FontSize="11.5"
+                                               TextWrapping="Wrap"
+                                               Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                                               Text="• Windows 기본 앱 설정이 열리면 검색창에 Ctrl+V 후 [기본값으로 설정]을 누르세요." />
+                                    <Button Command="{Binding ToggleAdvancedTerminalSettingsCommand}"
+                                            HorizontalAlignment="Left"
+                                            Padding="10,4"
+                                            MinHeight="28"
+                                            Width="Auto"
+                                            FontSize="11.5"
+                                            Style="{StaticResource Deck.SecondaryButtonStyle}"
+                                            Content="고급 설정 열기/닫기 ⌵" />
+                                </StackPanel>
+                            </Border>
 
                             <!-- 화면 끄기 카드 -->
                             <Border Margin="0,2,0,4"
@@ -1039,6 +1093,7 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
             <Button Command="{Binding DeleteCommand}"
@@ -1047,10 +1102,17 @@
                     IsEnabled="{Binding CanDelete}" />
             <Button Grid.Column="2"
                     Margin="0,0,8,0"
+                    Command="{Binding TestExecuteCommand}"
+                    Style="{StaticResource Deck.FooterButtonStyle}"
+                    Content="테스트"
+                    ToolTip="저장 전에 현재 설정으로 바로 실행해 봅니다"
+                    Visibility="{Binding ShowTestExecuteButton, Converter={StaticResource BooleanToVisibilityConverter}}" />
+            <Button Grid.Column="3"
+                    Margin="0,0,8,0"
                     Command="{Binding CancelCommand}"
                     Style="{StaticResource Deck.FooterButtonStyle}"
                     Content="취소" />
-            <Button Grid.Column="3"
+            <Button Grid.Column="4"
                     Command="{Binding SaveCommand}"
                     Style="{StaticResource Deck.PrimaryFooterButtonStyle}"
                     Content="저장" />

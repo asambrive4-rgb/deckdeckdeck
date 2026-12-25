@@ -1,4 +1,4 @@
-// 역할: 윈도우 클립보드에 텍스트나 파일을 안전하게 복사하고 대상 창 활성화 확인 후 붙여넣으며, 직렬화와 시퀀스 검증으로 클립보드 충돌을 방지합니다.
+// 역할: 윈도우 클립보드에 텍스트나 파일을 안전하게 복사하고 대상 창 활성화 확인 후 붙여넣으며, 비차단 지연 복원과 시퀀스 검증으로 연속 입력과 클립보드 충돌을 방지합니다.
 using System.IO;
 using System.Windows;
 using DeckDeckDeck.App.Infrastructure.Platform;
@@ -21,6 +21,7 @@ public sealed class ClipboardPasteGateway : IClipboardPasteGateway, IFilePasteGa
     private readonly TimeSpan _pasteDelay;
     private readonly TimeSpan _restoreDelay;
     private readonly SemaphoreSlim _pasteLock = new(1, 1);
+    private PendingClipboardRestore? _pendingRestore;
 
     public ClipboardPasteGateway()
         : this(
@@ -57,7 +58,7 @@ public sealed class ClipboardPasteGateway : IClipboardPasteGateway, IFilePasteGa
     public async Task<bool> PasteActionAsync(ExecutableAction action, IntPtr targetWindowHandle, AppSettings settings)
     {
         var result = await PasteClipboardAsync(
-            () => _clipboardAdapter.SetText(action.Content),
+            () => _clipboardAdapter.SetTextAsync(action.Content),
             targetWindowHandle,
             settings,
             action.PasteShortcutMode);
@@ -76,7 +77,7 @@ public sealed class ClipboardPasteGateway : IClipboardPasteGateway, IFilePasteGa
         }
 
         var result = await PasteClipboardAsync(
-            () => _clipboardAdapter.SetFileDropList(filePath),
+            () => _clipboardAdapter.SetFileDropListAsync(filePath),
             targetWindowHandle,
             settings,
             PasteShortcutMode.CtrlV);
@@ -87,7 +88,7 @@ public sealed class ClipboardPasteGateway : IClipboardPasteGateway, IFilePasteGa
     }
 
     private async Task<ClipboardPasteAttempt> PasteClipboardAsync(
-        Action setClipboard,
+        Func<Task> setClipboardAsync,
         IntPtr targetWindowHandle,
         AppSettings settings,
         PasteShortcutMode pasteShortcutMode)
@@ -101,11 +102,23 @@ public sealed class ClipboardPasteGateway : IClipboardPasteGateway, IFilePasteGa
         IDataObject? backup = null;
         var shouldRestore = false;
         uint sequenceAfterSet = 0;
+        PendingClipboardRestore? deferredRestoreToStart = null;
 
         try
         {
-            backup = _clipboardAdapter.GetDataObject();
-            setClipboard();
+            // 이전 지연 복원이 대기 중이면 취소하고, 사용자가 새 내용을 복사하지 않았다면 최초 원본 백업을 이어받는다.
+            var previousPending = TakePendingRestoreLocked();
+            if (previousPending is not null
+                && _getClipboardSequenceNumber() == previousPending.SequenceAfterSet)
+            {
+                backup = previousPending.Backup;
+            }
+            else
+            {
+                backup = await _clipboardAdapter.GetDataObjectAsync();
+            }
+
+            await setClipboardAsync();
             sequenceAfterSet = _getClipboardSequenceNumber();
             shouldRestore = settings.RestoreClipboardAfterPaste && backup is not null;
 
@@ -130,11 +143,18 @@ public sealed class ClipboardPasteGateway : IClipboardPasteGateway, IFilePasteGa
             {
                 if (shouldRestore && backup is not null)
                 {
-                    await Task.Delay(_restoreDelay);
-                    // 복원 대기 중 사용자가 직접 다른 내용을 복사했다면 덮어쓰지 않는다.
-                    if (_getClipboardSequenceNumber() == sequenceAfterSet)
+                    if (_restoreDelay <= TimeSpan.Zero)
                     {
-                        TryRestoreClipboard(backup);
+                        if (_getClipboardSequenceNumber() == sequenceAfterSet)
+                        {
+                            await TryRestoreClipboardAsync(backup);
+                        }
+                    }
+                    else
+                    {
+                        var restoreCts = new CancellationTokenSource();
+                        deferredRestoreToStart = new PendingClipboardRestore(backup, sequenceAfterSet, restoreCts);
+                        _pendingRestore = deferredRestoreToStart;
                     }
                 }
             }
@@ -142,6 +162,75 @@ public sealed class ClipboardPasteGateway : IClipboardPasteGateway, IFilePasteGa
             {
                 _pasteLock.Release();
             }
+
+            if (deferredRestoreToStart is not null)
+            {
+                _ = RestoreClipboardLaterAsync(deferredRestoreToStart);
+            }
+        }
+    }
+
+    private PendingClipboardRestore? TakePendingRestoreLocked()
+    {
+        var pending = _pendingRestore;
+        _pendingRestore = null;
+        if (pending is not null)
+        {
+            SafeCancel(pending.Cts);
+        }
+
+        return pending;
+    }
+
+    private async Task RestoreClipboardLaterAsync(PendingClipboardRestore pending)
+    {
+        var lockAcquired = false;
+        try
+        {
+            await Task.Delay(_restoreDelay, pending.Cts.Token);
+            await _pasteLock.WaitAsync(pending.Cts.Token);
+            lockAcquired = true;
+
+            if (!ReferenceEquals(_pendingRestore, pending))
+            {
+                return;
+            }
+
+            _pendingRestore = null;
+
+            // 복원 대기 중 사용자가 직접 다른 내용을 복사했다면 덮어쓰지 않는다.
+            if (!pending.Cts.IsCancellationRequested
+                && _getClipboardSequenceNumber() == pending.SequenceAfterSet)
+            {
+                await TryRestoreClipboardAsync(pending.Backup);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+            // Deferred clipboard restore is best-effort and must never surface unobserved exceptions.
+        }
+        finally
+        {
+            if (lockAcquired)
+            {
+                _pasteLock.Release();
+            }
+
+            pending.Cts.Dispose();
+        }
+    }
+
+    private static void SafeCancel(CancellationTokenSource cts)
+    {
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 
@@ -171,17 +260,22 @@ public sealed class ClipboardPasteGateway : IClipboardPasteGateway, IFilePasteGa
         }
     }
 
-    private void TryRestoreClipboard(IDataObject backup)
+    private async Task TryRestoreClipboardAsync(IDataObject backup)
     {
         try
         {
-            _clipboardAdapter.SetDataObject(backup);
+            await _clipboardAdapter.SetDataObjectAsync(backup);
         }
         catch
         {
             // Clipboard restore is best-effort; failures must not close the app.
         }
     }
+
+    private sealed record PendingClipboardRestore(
+        IDataObject Backup,
+        uint SequenceAfterSet,
+        CancellationTokenSource Cts);
 
     private sealed record ClipboardPasteAttempt(bool Succeeded, Exception? Exception = null)
     {

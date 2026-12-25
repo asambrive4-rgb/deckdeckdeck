@@ -32,7 +32,8 @@ public sealed class CategoryViewModel : ObservableObject
         ISlotTimerCoordinator? timerCoordinator = null,
         IAndroidRemoteInstallGateway? androidRemoteInstallGateway = null,
         Snippet? currentFolder = null,
-        Action<Category, Snippet>? openFolder = null)
+        Action<Category, Snippet>? openFolder = null,
+        Action<SlotKey, ExternalSlotDropPayload>? onExternalDrop = null)
     {
         _category = category;
         _currentFolder = currentFolder;
@@ -60,7 +61,8 @@ public sealed class CategoryViewModel : ObservableObject
             SelectSnippetSlot,
             EditSnippetSlot,
             reorderSnippet,
-            gridState.FolderChildCounts);
+            gridState.FolderChildCounts,
+            onExternalDrop);
 
         if (ShowAndroidConnectionSummary)
         {

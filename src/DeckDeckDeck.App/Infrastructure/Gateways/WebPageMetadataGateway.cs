@@ -264,13 +264,89 @@ public sealed class WebPageMetadataGateway : IWebPageMetadataGateway
         return request;
     }
 
+    private static int _codePagesRegistered;
+
     private static async Task<string> ReadBoundedStringAsync(
         HttpContent content,
         int maxBytes,
         CancellationToken cancellationToken)
     {
         var bytes = await ReadBoundedBytesAsync(content, maxBytes, cancellationToken).ConfigureAwait(false);
-        return bytes is null ? string.Empty : Encoding.UTF8.GetString(bytes);
+        if (bytes is null || bytes.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        return DecodeHtmlBytes(bytes, content.Headers.ContentType?.CharSet);
+    }
+
+    internal static string DecodeHtmlBytes(byte[] bytes, string? contentTypeCharset)
+    {
+        if (bytes.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var encoding = TryResolveEncoding(contentTypeCharset)
+            ?? TryDetectHtmlMetaEncoding(bytes)
+            ?? Encoding.UTF8;
+
+        var text = encoding.GetString(bytes);
+        return text.Length > 0 && text[0] == '\uFEFF' ? text[1..] : text;
+    }
+
+    private static Encoding? TryDetectHtmlMetaEncoding(byte[] bytes)
+    {
+        var sniffLength = Math.Min(bytes.Length, 4096);
+        var headAscii = Encoding.ASCII.GetString(bytes, 0, sniffLength);
+        var charsetMatch = System.Text.RegularExpressions.Regex.Match(
+            headAscii,
+            @"charset\s*=\s*[""']?\s*(?<charset>[a-zA-Z0-9._-]+)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!charsetMatch.Success)
+        {
+            return null;
+        }
+
+        return TryResolveEncoding(charsetMatch.Groups["charset"].Value);
+    }
+
+    private static Encoding? TryResolveEncoding(string? rawCharset)
+    {
+        if (string.IsNullOrWhiteSpace(rawCharset))
+        {
+            return null;
+        }
+
+        var charset = rawCharset.Trim().Trim('"', '\'');
+        if (string.IsNullOrWhiteSpace(charset))
+        {
+            return null;
+        }
+
+        if (charset.Equals("utf8", StringComparison.OrdinalIgnoreCase)
+            || charset.Equals("utf-8", StringComparison.OrdinalIgnoreCase))
+        {
+            return Encoding.UTF8;
+        }
+
+        EnsureCodePagesRegistered();
+        try
+        {
+            return Encoding.GetEncoding(charset);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static void EnsureCodePagesRegistered()
+    {
+        if (Interlocked.Exchange(ref _codePagesRegistered, 1) == 0)
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        }
     }
 
     private static async Task<byte[]?> ReadBoundedBytesAsync(

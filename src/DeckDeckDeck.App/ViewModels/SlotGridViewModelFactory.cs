@@ -60,7 +60,8 @@ public sealed class SlotGridViewModelFactory
         Action<SlotKey, Snippet?> onSelected,
         Action<SlotKey, Snippet?> onEdit,
         Action<SlotKey, SlotKey>? onReorder = null,
-        IReadOnlyDictionary<Guid, int>? folderChildCounts = null)
+        IReadOnlyDictionary<Guid, int>? folderChildCounts = null,
+        Action<SlotKey, ExternalSlotDropPayload>? onExternalDrop = null)
     {
         var snippetsBySlot = snippets.ToDictionary(snippet => snippet.SlotKey);
         SlotViewModel[] slots = [.. SlotKeyCatalog.All.Select(slotKey =>
@@ -85,7 +86,7 @@ public sealed class SlotGridViewModelFactory
             }, isCategoryView: true);
         })];
 
-        return new NumpadGridViewModel(slots, HotkeyTileViewModel.Disabled(), onReorder);
+        return new NumpadGridViewModel(slots, HotkeyTileViewModel.Disabled(), onReorder, onExternalDrop);
     }
 
     private SlotViewModel BindTimerState(SlotViewModel vm, bool isCategoryView)

@@ -30,12 +30,17 @@ public sealed class HotkeyEditViewModel : ObservableObject
     private BluetoothAudioActionKind _bluetoothControlAction = BluetoothAudioActionKind.Connect;
     private string _bluetoothTarget = string.Empty;
     private bool _isBluetoothPresetSelected;
+    private string _selectedDefaultBrowserKey = TerminalCommandParameterRules.DefaultBrowserPresets[0].Key;
+    private bool _isDefaultBrowserPresetSelected;
     private bool _hasAutoFilledTitle;
     private bool _hasAutoFilledDescription;
     private HotkeyGesture? _gesture;
     private bool _isCapturingHotkey;
     private bool _isEnabled = true;
     private bool _isSaving;
+    private bool _isTestExecuting;
+    private readonly AsyncRelayCommand _testExecuteCommand;
+    private readonly Func<ExecutableAction, Task>? _testExecuteAction;
     private IReadOnlyList<SnippetMediaCommandOption> _mediaCommandOptions = SnippetMediaCommandOption.SystemCommands;
 
     public HotkeyEditViewModel(
@@ -52,7 +57,8 @@ public sealed class HotkeyEditViewModel : ObservableObject
         IImageFileRepository? thumbnailService = null,
         IAppLogger? loggingService = null,
         ISnippetImageResolver? snippetImageService = null,
-        IStoredImagePathResolver? storedImagePathResolver = null)
+        IStoredImagePathResolver? storedImagePathResolver = null,
+        Func<ExecutableAction, Task>? testExecuteAction = null)
     {
         _hotkeyActionId = action?.Id;
         _saveHotkeyActionUseCase = saveHotkeyActionUseCase;
@@ -64,6 +70,7 @@ public sealed class HotkeyEditViewModel : ObservableObject
         _notifyHotkeyCaptureStateChanged = notifyHotkeyCaptureStateChanged;
         _showStatus = showStatus;
         _loggingService = loggingService;
+        _testExecuteAction = testExecuteAction;
         _draft = ExecutableActionEditDraft.FromHotkeyAction(
             action,
             thumbnailService,
@@ -78,6 +85,8 @@ public sealed class HotkeyEditViewModel : ObservableObject
         SaveCommand = new RelayCommand(Save, () => !IsSaving);
         CancelCommand = new RelayCommand(Cancel);
         DeleteCommand = new RelayCommand(Delete);
+        _testExecuteCommand = new AsyncRelayCommand(TestExecuteAsync, () => CanTestExecute);
+        TestExecuteCommand = _testExecuteCommand;
         BeginHotkeyCaptureCommand = new RelayCommand(BeginHotkeyCapture);
         ClearHotkeyCommand = new RelayCommand(ClearHotkey);
         ChooseImageCommand = new RelayCommand(ChooseImage);
@@ -94,6 +103,11 @@ public sealed class HotkeyEditViewModel : ObservableObject
             _bluetoothControlAction = parsedBt.Action;
             _bluetoothTarget = parsedBt.Target;
         }
+        else if (TerminalCommandParameterRules.TryParseDefaultBrowserCommand(_draft.TerminalCommand, out var parsedBrowser, allowEmptyTarget: true))
+        {
+            _isDefaultBrowserPresetSelected = true;
+            _selectedDefaultBrowserKey = parsedBrowser.Key;
+        }
     }
 
     public string Title => IsExisting ? "핫키 편집" : "새 핫키";
@@ -101,6 +115,12 @@ public sealed class HotkeyEditViewModel : ObservableObject
     public bool IsExisting => _hotkeyActionId.HasValue;
 
     public bool CanDelete => IsExisting;
+
+    public bool ShowTestExecuteButton => _testExecuteAction is not null;
+
+    public bool CanTestExecute => ShowTestExecuteButton && !_isTestExecuting && !IsSaving;
+
+    public ICommand TestExecuteCommand { get; }
 
     public IReadOnlyList<SnippetMediaProviderOption> MediaProviderOptions { get; } =
         SnippetMediaProviderOption.All;
@@ -353,15 +373,24 @@ public sealed class HotkeyEditViewModel : ObservableObject
             if (TerminalCommandParameterRules.TryParseBluetoothAudioCommand(value, out var btCmd, allowEmptyTarget: true))
             {
                 _isBluetoothPresetSelected = true;
+                _isDefaultBrowserPresetSelected = false;
                 _bluetoothControlAction = btCmd.Action;
                 _bluetoothTarget = btCmd.Target;
                 OnPropertyChanged(nameof(IsBluetoothConnectAction));
                 OnPropertyChanged(nameof(IsBluetoothDisconnectAction));
                 OnPropertyChanged(nameof(BluetoothTarget));
             }
+            else if (TerminalCommandParameterRules.TryParseDefaultBrowserCommand(value, out var browserPreset, allowEmptyTarget: true))
+            {
+                _isBluetoothPresetSelected = false;
+                _isDefaultBrowserPresetSelected = true;
+                _selectedDefaultBrowserKey = browserPreset.Key;
+                OnPropertyChanged(nameof(SelectedDefaultBrowserKey));
+            }
             else
             {
                 _isBluetoothPresetSelected = false;
+                _isDefaultBrowserPresetSelected = false;
             }
 
             NotifyActionModeTransition();
@@ -406,11 +435,42 @@ public sealed class HotkeyEditViewModel : ObservableObject
         set { if (value) ActivateBluetoothMode(); }
     }
 
+    public bool IsDefaultBrowserPresetActive
+    {
+        get => ActionType == SnippetActionType.TerminalCommand
+            && (_isDefaultBrowserPresetSelected
+                || TerminalCommandParameterRules.IsDefaultBrowserCommand(TerminalCommand));
+        set { if (value) ActivateDefaultBrowserMode(); }
+    }
+
+    public IReadOnlyList<DefaultBrowserPreset> DefaultBrowserOptions =>
+        TerminalCommandParameterRules.DefaultBrowserPresets;
+
+    public string SelectedDefaultBrowserKey
+    {
+        get => _selectedDefaultBrowserKey;
+        set
+        {
+            if (string.IsNullOrWhiteSpace(value) || string.Equals(_selectedDefaultBrowserKey, value, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            _selectedDefaultBrowserKey = value;
+            OnPropertyChanged();
+            if (IsDefaultBrowserPresetActive)
+            {
+                SyncDefaultBrowserTerminalCommand();
+            }
+        }
+    }
+
     public bool IsCustomTerminalCommandActive =>
         ActionType == SnippetActionType.TerminalCommand
         && !IsTurnOffDisplayPresetActive
         && !IsAdbPairingPresetActive
-        && !IsBluetoothPresetActive;
+        && !IsBluetoothPresetActive
+        && !IsDefaultBrowserPresetActive;
 
     public bool ShowTerminalCommandEditor =>
         ActionType == SnippetActionType.TerminalCommand && ShowAdvancedTerminalSettings;
@@ -654,6 +714,41 @@ public sealed class HotkeyEditViewModel : ObservableObject
             _draft.ToHotkeyActionSaveData(_gesture, IsEnabled, autoIcon));
     }
 
+    private async Task TestExecuteAsync()
+    {
+        if (_testExecuteAction is null || _isTestExecuting || IsSaving)
+        {
+            return;
+        }
+
+        if (!_draft.TryBuildPreviewExecutableAction(
+            _hotkeyActionId ?? Guid.Empty,
+            targetSlotKey: null,
+            categoryId: null,
+            out var action,
+            out var errorMessage) || action is null)
+        {
+            ErrorMessage = errorMessage ?? "테스트 실행할 내용을 입력해 주세요.";
+            _showStatus(ErrorMessage);
+            return;
+        }
+
+        ErrorMessage = string.Empty;
+        _isTestExecuting = true;
+        OnPropertyChanged(nameof(CanTestExecute));
+        _testExecuteCommand.NotifyCanExecuteChanged();
+        try
+        {
+            await _testExecuteAction(action);
+        }
+        finally
+        {
+            _isTestExecuting = false;
+            OnPropertyChanged(nameof(CanTestExecute));
+            _testExecuteCommand.NotifyCanExecuteChanged();
+        }
+    }
+
     private void Cancel()
     {
         IsCapturingHotkey = false;
@@ -793,6 +888,7 @@ public sealed class HotkeyEditViewModel : ObservableObject
         SwitchActionMode(() =>
         {
             _isBluetoothPresetSelected = false;
+            _isDefaultBrowserPresetSelected = false;
             _showAdvancedTerminalSettings = false;
             _draft.ActivateTurnOffDisplay();
             if (CanApplyAutoTitle())
@@ -812,9 +908,46 @@ public sealed class HotkeyEditViewModel : ObservableObject
         SwitchActionMode(() =>
         {
             _isBluetoothPresetSelected = true;
+            _isDefaultBrowserPresetSelected = false;
             _showAdvancedTerminalSettings = false;
             _draft.ActivateBluetoothControl(_bluetoothControlAction, _bluetoothTarget);
         });
+    }
+
+    private void ActivateDefaultBrowserMode()
+    {
+        SwitchActionMode(() =>
+        {
+            _isBluetoothPresetSelected = false;
+            _isDefaultBrowserPresetSelected = true;
+            _showAdvancedTerminalSettings = false;
+            _draft.ActivateDefaultBrowser(_selectedDefaultBrowserKey);
+            ApplyDefaultBrowserAutoCopy();
+        });
+    }
+
+    private void SyncDefaultBrowserTerminalCommand()
+    {
+        _draft.ApplyDefaultBrowserDefaults(_selectedDefaultBrowserKey);
+        ApplyDefaultBrowserAutoCopy();
+        OnPropertyChanged(nameof(TerminalCommand));
+        OnPropertyChanged(nameof(ActionType));
+        NotifyActionTypePresentationChanged();
+    }
+
+    private void ApplyDefaultBrowserAutoCopy()
+    {
+        var preset = TerminalCommandParameterRules.FindDefaultBrowserPreset(_selectedDefaultBrowserKey)
+            ?? TerminalCommandParameterRules.DefaultBrowserPresets[0];
+        if (CanApplyAutoTitle())
+        {
+            ApplyAutoTitle($"기본 브라우저 · {preset.SearchName}");
+        }
+
+        if (CanApplyAutoDescription())
+        {
+            ApplyAutoDescription($"{preset.SearchName} 이름을 클립보드에 복사하고 Windows 기본 앱 설정 창을 엽니다.");
+        }
     }
 
     private void ActivateCustomTerminalMode()
@@ -822,6 +955,7 @@ public sealed class HotkeyEditViewModel : ObservableObject
         SwitchActionMode(() =>
         {
             _isBluetoothPresetSelected = false;
+            _isDefaultBrowserPresetSelected = false;
             _showAdvancedTerminalSettings = true;
             _draft.ActivateCustomTerminalCommand();
         });
@@ -832,6 +966,7 @@ public sealed class HotkeyEditViewModel : ObservableObject
         SwitchActionMode(() =>
         {
             _isBluetoothPresetSelected = false;
+            _isDefaultBrowserPresetSelected = false;
             _showAdvancedTerminalSettings = false;
             _draft.ActivateAdbConnect();
         });
@@ -930,6 +1065,8 @@ public sealed class HotkeyEditViewModel : ObservableObject
         OnPropertyChanged(nameof(IsTurnOffDisplayPresetActive));
         OnPropertyChanged(nameof(IsAdbPairingPresetActive));
         OnPropertyChanged(nameof(IsBluetoothPresetActive));
+        OnPropertyChanged(nameof(IsDefaultBrowserPresetActive));
+        OnPropertyChanged(nameof(SelectedDefaultBrowserKey));
         OnPropertyChanged(nameof(IsBluetoothConnectAction));
         OnPropertyChanged(nameof(IsBluetoothDisconnectAction));
         OnPropertyChanged(nameof(BluetoothTarget));

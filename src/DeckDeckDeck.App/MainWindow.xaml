@@ -165,8 +165,10 @@
                                    Text="{Binding TopBarTitle}"
                                    Visibility="{Binding ShowTopBarTitle, Converter={StaticResource BooleanToVisibilityConverter}}" />
 
-                        <!-- 블루투스 기기 알약 버튼 및 드롭다운 팝업 -->
-                        <Grid Grid.Column="2" VerticalAlignment="Center">
+                        <!-- 블루투스 기기 알약 버튼 및 드롭다운 팝업 (홈/카테고리 화면에서만 표시) -->
+                        <Grid Grid.Column="2"
+                              VerticalAlignment="Center"
+                              Visibility="{Binding ShowTopBarBluetoothButton, Converter={StaticResource BooleanToVisibilityConverter}}">
                             <Button x:Name="BluetoothMenuButton"
                                     Command="{Binding ToggleBluetoothMenuCommand}"
                                     shell:WindowChrome.IsHitTestVisibleInChrome="True"
@@ -471,7 +473,83 @@
 
                 <Border Grid.Row="1"
                         Style="{StaticResource Deck.AppContentBorderStyle}">
-                    <navigation:CachingContentControl Content="{Binding CurrentViewModel}" />
+                    <Grid>
+                        <navigation:CachingContentControl Content="{Binding CurrentViewModel}" />
+
+                        <!-- 실행 결과·오류 플로팅 토스트 -->
+                        <Button HorizontalAlignment="Center"
+                                VerticalAlignment="Bottom"
+                                Margin="12,0,12,10"
+                                Panel.ZIndex="20"
+                                Command="{Binding DismissToastCommand}"
+                                Cursor="Hand"
+                                FocusVisualStyle="{x:Null}"
+                                ToolTip="클릭하여 닫기"
+                                Visibility="{Binding IsToastVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <Button.Template>
+                                <ControlTemplate TargetType="{x:Type Button}">
+                                    <Border Padding="12,8"
+                                            CornerRadius="14"
+                                            BorderThickness="{StaticResource Deck.Thickness.Border}"
+                                            MaxWidth="380">
+                                        <Border.Effect>
+                                            <DropShadowEffect BlurRadius="14"
+                                                              ShadowDepth="3"
+                                                              Opacity="0.18"
+                                                              Color="#1E1B18" />
+                                        </Border.Effect>
+                                        <Border.Style>
+                                            <Style TargetType="{x:Type Border}">
+                                                <Setter Property="Background" Value="{StaticResource Deck.Brush.Background.Surface}" />
+                                                <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Line.Strong}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsToastError}" Value="True">
+                                                        <Setter Property="Background" Value="#FFF1EE" />
+                                                        <Setter Property="BorderBrush" Value="#C83E32" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border Width="8"
+                                                    Height="8"
+                                                    CornerRadius="4"
+                                                    Margin="0,0,8,0"
+                                                    VerticalAlignment="Center">
+                                                <Border.Style>
+                                                    <Style TargetType="{x:Type Border}">
+                                                        <Setter Property="Background" Value="{StaticResource Deck.Brush.Brand.Accent}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsToastError}" Value="True">
+                                                                <Setter Property="Background" Value="#C83E32" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                            </Border>
+                                            <TextBlock Text="{Binding ToastMessage}"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       TextWrapping="Wrap"
+                                                       MaxWidth="328"
+                                                       VerticalAlignment="Center">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="{x:Type TextBlock}">
+                                                        <Setter Property="Foreground" Value="{StaticResource Deck.Brush.Text.Primary}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsToastError}" Value="True">
+                                                                <Setter Property="Foreground" Value="#8F221A" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </Border>
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
+                    </Grid>
                 </Border>
             </Grid>
         </Border>

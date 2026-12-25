@@ -111,7 +111,8 @@ public sealed class MainViewModelNavigationTests
 
         var editor = Assert.IsType<CategoryEditViewModel>(viewModel.CurrentViewModel);
         Assert.Equal("2", editor.KeyText);
-        Assert.Contains("카테고리 편집", viewModel.TopBarTitle);
+        Assert.Equal("카테고리 · 2", viewModel.TopBarTitle);
+        Assert.False(viewModel.ShowTopBarBluetoothButton);
         Assert.True(enteredEditMode);
     }
 
@@ -233,10 +234,11 @@ public sealed class MainViewModelNavigationTests
         home.NumpadGrid.Numpad2.EditCommand.Execute(null);
         var editor = Assert.IsType<CategoryEditViewModel>(viewModel.CurrentViewModel);
 
-        Assert.Equal("카테고리 편집 / 슬롯 2", viewModel.TopBarTitle);
+        Assert.Equal("카테고리 · 2", viewModel.TopBarTitle);
         Assert.True(viewModel.ShowTopBarTitle);
         Assert.True(viewModel.ShowTopBarBackButton);
         Assert.False(viewModel.ShowTopBarSettingsButton);
+        Assert.False(viewModel.ShowTopBarBluetoothButton);
         Assert.Same(editor.CancelCommand, viewModel.TopBarBackCommand);
         Assert.Null(viewModel.TopBarSettingsCommand);
     }
@@ -250,13 +252,15 @@ public sealed class MainViewModelNavigationTests
 
         viewModel.OpenCategoryFromHotkey(SlotKey.Numpad1);
         var category = Assert.IsType<CategoryViewModel>(viewModel.CurrentViewModel);
+        Assert.True(viewModel.ShowTopBarBluetoothButton);
         category.NumpadGrid.Numpad3.EditCommand.Execute(null);
         var editor = Assert.IsType<SnippetEditViewModel>(viewModel.CurrentViewModel);
 
-        Assert.Equal("실행 항목 편집 / 슬롯 3", viewModel.TopBarTitle);
+        Assert.Equal("슬롯 3 편집", viewModel.TopBarTitle);
         Assert.True(viewModel.ShowTopBarTitle);
         Assert.True(viewModel.ShowTopBarBackButton);
         Assert.False(viewModel.ShowTopBarSettingsButton);
+        Assert.False(viewModel.ShowTopBarBluetoothButton);
         Assert.Same(editor.CancelCommand, viewModel.TopBarBackCommand);
         Assert.Null(viewModel.TopBarSettingsCommand);
     }
@@ -268,11 +272,12 @@ public sealed class MainViewModelNavigationTests
         services.CategoryRepository.Create(SlotKey.Numpad1, "Writing", null);
         var viewModel = CreateMainViewModel(services);
         var home = Assert.IsType<HomeViewModel>(viewModel.CurrentViewModel);
+        Assert.True(viewModel.ShowTopBarBluetoothButton);
 
         home.NumpadGrid.Numpad1.EditCommand.Execute(null);
 
         var editor = Assert.IsType<CategoryEditViewModel>(viewModel.CurrentViewModel);
-        Assert.Equal("카테고리 편집 / 슬롯 1", viewModel.TopBarTitle);
+        Assert.Equal("카테고리 · 1", viewModel.TopBarTitle);
         Assert.Equal("1", editor.KeyText);
     }
 
@@ -417,7 +422,7 @@ public sealed class MainViewModelNavigationTests
         categoryViewModel.NumpadGrid.Numpad3.EditCommand.Execute(null);
 
         Assert.IsType<SnippetEditViewModel>(viewModel.CurrentViewModel);
-        Assert.Equal("실행 항목 편집 / 슬롯 3", viewModel.TopBarTitle);
+        Assert.Equal("슬롯 3 편집", viewModel.TopBarTitle);
     }
 
     [Fact]
@@ -433,7 +438,7 @@ public sealed class MainViewModelNavigationTests
 
         var editor = Assert.IsType<CategoryEditViewModel>(viewModel.CurrentViewModel);
         Assert.Equal("2", editor.KeyText);
-        Assert.Equal("카테고리 편집 / 슬롯 2", viewModel.TopBarTitle);
+        Assert.Equal("카테고리 · 2", viewModel.TopBarTitle);
     }
 
     [Fact]

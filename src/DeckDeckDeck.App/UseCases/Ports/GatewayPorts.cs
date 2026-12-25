@@ -113,6 +113,11 @@ public interface IUrlLaunchGateway
 public interface IMediaActionGateway
 {
     bool TryExecute(SnippetMediaCommand command);
+
+    Task<bool> TryExecuteAsync(
+        SnippetMediaCommand command,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(TryExecute(command));
 }
 
 public interface ISpotifyMediaActionGateway
@@ -135,6 +140,11 @@ public interface ITerminalCommandGateway
 public interface IDisplayPowerGateway
 {
     bool TryTurnOffDisplay();
+}
+
+public interface IDefaultBrowserGateway
+{
+    bool TryOpenDefaultBrowserSettings(DefaultBrowserPreset preset);
 }
 
 public interface ISpotifyConnectionGateway

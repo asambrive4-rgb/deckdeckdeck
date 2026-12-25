@@ -190,6 +190,113 @@ public sealed class WebPageMetadataTests
         Assert.False(File.Exists(pastedTemp));
     }
 
+    [Fact]
+    public void TryExtractMetadata_IgnoresCommentedAndScriptEmbeddedTags()
+    {
+        var uri = new Uri("https://www.youtube.com/@ExampleCreator");
+        var html = """
+            <html>
+            <head>
+              <!-- <meta property="og:title" content="주석 속 가짜 제목" /> -->
+              <script>
+                const tpl = '<meta property="og:title" content="스크립트 가짜 제목" /><title>가짜 타이틀</title>';
+              </script>
+              <meta property="og:title" content="실제 페이지 제목 - YouTube" />
+              <meta property="og:image" content="https://yt3.googleusercontent.com/avatar123=s900" />
+            </head>
+            </html>
+            """;
+
+        var parsed = WebPageMetadataRules.TryExtractMetadata(uri, html);
+
+        Assert.Equal("실제 페이지 제목", parsed.Title);
+        Assert.Equal("https://yt3.googleusercontent.com/avatar123=s900", parsed.ImageUrl);
+    }
+
+    [Fact]
+    public void DecodeHtmlBytes_DetectsEucKrMetaCharsetAndStripsUtf8Bom()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var eucKr = Encoding.GetEncoding("euc-kr");
+        var eucKrHtml = "<html><head><meta charset=\"euc-kr\"><title>한글 테스트 페이지</title></head></html>";
+        var eucKrBytes = eucKr.GetBytes(eucKrHtml);
+
+        var decodedEucKr = WebPageMetadataGateway.DecodeHtmlBytes(eucKrBytes, contentTypeCharset: null);
+        Assert.Contains("한글 테스트 페이지", decodedEucKr);
+
+        var utf8BomBytes = Encoding.UTF8.GetPreamble()
+            .Concat(Encoding.UTF8.GetBytes("<title>BOM 제목</title>"))
+            .ToArray();
+        var decodedUtf8 = WebPageMetadataGateway.DecodeHtmlBytes(utf8BomBytes, contentTypeCharset: "utf-8");
+        Assert.Equal("<title>BOM 제목</title>", decodedUtf8);
+    }
+
+    [Fact]
+    public async Task SnippetEditViewModel_OnDeactivated_CancelsInProgressMetadataFetchAndResetsFlag()
+    {
+        var services = CreateServices();
+        var category = services.CategoryRepository.Create(SlotKey.Numpad1, "웹", null);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var saveUseCase = new SaveSnippetUseCase(services.SnippetRepository, services.SettingsRepository, null, services.ImageFileRepository);
+        var transferUseCase = new TransferSnippetUseCase(services.SnippetRepository, services.SettingsRepository, saveUseCase, services.ImageFileRepository);
+
+        var viewModel = new SnippetEditViewModel(
+            category,
+            SlotKey.Numpad1,
+            snippet: null,
+            new LoadSnippetEditorStateUseCase(services.SnippetRepository, services.SettingsRepository, services.CategoryRepository)
+                .Execute(new LoadSnippetEditorStateRequest(category.Id, SlotKey.Numpad1, null)),
+            saveUseCase,
+            new DeleteSnippetUseCase(services.SnippetRepository, services.ImageFileRepository),
+            transferUseCase,
+            new RecordingDialogAdapter(),
+            () => { },
+            _ => { },
+            () => { },
+            _ => { },
+            services.ImageFileRepository,
+            services.FileLogger,
+            services.SnippetImageResolver,
+            services.StoredImagePathResolver,
+            webPageMetadataGateway: new CancellableWebPageMetadataGateway(started, canceled));
+
+        viewModel.IsOpenLaunchAction = true;
+        viewModel.IsLaunchUrlMode = true;
+        viewModel.LaunchUrl = "https://www.youtube.com/@ExampleCreator";
+
+        var fetchTask = viewModel.FetchWebPageMetadataAsync(isManual: true);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(viewModel.IsFetchingWebMetadata);
+
+        viewModel.OnDeactivated();
+
+        await canceled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await fetchTask.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(viewModel.IsFetchingWebMetadata);
+    }
+
+    private sealed class CancellableWebPageMetadataGateway(
+        TaskCompletionSource started,
+        TaskCompletionSource canceled) : IWebPageMetadataGateway
+    {
+        public async Task<WebPageMetadataFetchResult> FetchAsync(string url, CancellationToken cancellationToken = default)
+        {
+            started.TrySetResult();
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
+                return new WebPageMetadataFetchResult(WebPageMetadataFetchStatus.Failed);
+            }
+            catch (OperationCanceledException)
+            {
+                canceled.TrySetResult();
+                throw;
+            }
+        }
+    }
+
     private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder)
         : HttpMessageHandler
     {

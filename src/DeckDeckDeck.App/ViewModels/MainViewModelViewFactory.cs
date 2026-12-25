@@ -8,15 +8,18 @@ internal sealed class MainViewModelViewFactory
 {
     private readonly MainViewModelNavigatorDependencies _dependencies;
     private readonly Func<Snippet, Task> _executeSnippet;
+    private readonly Func<ExecutableAction, Task> _testExecuteAction;
     private readonly Action<string> _showStatus;
 
     public MainViewModelViewFactory(
         MainViewModelNavigatorDependencies dependencies,
         Func<Snippet, Task> executeSnippet,
+        Func<ExecutableAction, Task> testExecuteAction,
         Action<string> showStatus)
     {
         _dependencies = dependencies;
         _executeSnippet = executeSnippet;
+        _testExecuteAction = testExecuteAction;
         _showStatus = showStatus;
     }
 
@@ -46,7 +49,8 @@ internal sealed class MainViewModelViewFactory
         Action showSettings,
         Action<Category, SlotKey, Snippet?> editSnippet,
         Action<Category, Snippet> openFolder,
-        Action<SlotKey, SlotKey> reorderSnippet)
+        Action<SlotKey, SlotKey> reorderSnippet,
+        Action<SlotKey, ExternalSlotDropPayload>? onExternalDrop = null)
     {
         return new CategoryViewModel(
             category,
@@ -60,7 +64,8 @@ internal sealed class MainViewModelViewFactory
             _dependencies.SlotTimerCoordinator,
             _dependencies.AndroidRemoteInstallGateway,
             currentFolder,
-            openFolder);
+            openFolder,
+            onExternalDrop);
     }
 
     public CategoryEditViewModel CreateCategoryEditor(
@@ -120,7 +125,8 @@ internal sealed class MainViewModelViewFactory
             _dependencies.WebPageMetadataGateway,
             _dependencies.ClipboardImageReader,
             _dependencies.ExportSnippetPackageUseCase,
-            _dependencies.ImportSnippetPackageUseCase);
+            _dependencies.ImportSnippetPackageUseCase,
+            _testExecuteAction);
     }
 
     public SettingsViewModel CreateSettings(
@@ -139,7 +145,8 @@ internal sealed class MainViewModelViewFactory
             cancel,
             afterSave,
             _showStatus,
-            _dependencies.Logger);
+            _dependencies.Logger,
+            autoSaveOnChange: true);
     }
 
     public HotkeyListViewModel CreateHotkeyList(
@@ -183,6 +190,7 @@ internal sealed class MainViewModelViewFactory
             _dependencies.ImageFileRepository,
             _dependencies.Logger,
             _dependencies.SnippetImageResolver,
-            _dependencies.StoredImagePathResolver);
+            _dependencies.StoredImagePathResolver,
+            _testExecuteAction);
     }
 }

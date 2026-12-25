@@ -1,4 +1,4 @@
-// 역할: 환경설정 화면의 옵션(자동 시작, 백업/복원, Spotify 연동 등) 상태와 사용자 동작을 관리하는 화면 모델입니다.
+// 역할: 환경설정 화면의 옵션(자동 시작, 백업/복원, Spotify 연동 등)을 비동기 처리와 중복 실행·화면 이탈 취소 방어와 함께 관리하는 화면 모델입니다.
 using System.IO;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -10,7 +10,7 @@ using DeckDeckDeck.App.UseCases.Ports;
 
 namespace DeckDeckDeck.App.ViewModels;
 
-public sealed class SettingsViewModel : ObservableObject
+public sealed class SettingsViewModel : ObservableObject, IViewDeactivationHandler
 {
     private enum SpotifyCopyTarget
     {
@@ -32,11 +32,20 @@ public sealed class SettingsViewModel : ObservableObject
     private readonly ISpotifyConnectionUseCase _spotifyConnectionUseCase;
     private readonly ISaveAppPreferencesUseCase _saveAppPreferencesUseCase;
     private readonly AppSettings _settings;
+    private readonly bool _runOffUiThread;
+    private readonly bool _autoSaveOnChange;
+    private readonly AsyncRelayCommand _saveCommand;
+    private readonly AsyncRelayCommand _createManualBackupCommand;
+    private readonly AsyncRelayCommand _restoreBackupCommand;
+    private readonly AsyncRelayCommand _startSpotifyConnectionCommand;
+    private CancellationTokenSource? _spotifyConnectionCts;
+    private CancellationTokenSource? _startupLoadCts;
     private bool _autoHideAfterPaste;
     private bool _autoBackupEnabled;
     private string _backupFolderPath = string.Empty;
     private bool _bringWindowToFrontOnHotkey;
     private string _errorMessage = string.Empty;
+    private bool _isBusy;
     private bool _isSpotifyConnected;
     private bool _isSpotifyConnectionBusy;
     private bool _launchAtStartup;
@@ -45,6 +54,11 @@ public sealed class SettingsViewModel : ObservableObject
     private bool _showSpotifyConnectionFields;
     private string _spotifyClientIdInput = string.Empty;
     private string _spotifyConnectionStatusText = string.Empty;
+    private bool _startupSettingEditedByUser;
+    private bool _hasAutoSavedChanges;
+    private bool _suppressAutoSave;
+    private bool _pendingAutoSave;
+    private bool _isDeactivated;
 
     public SettingsViewModel(
         ILoadSettingsUseCase loadSettingsUseCase,
@@ -58,7 +72,9 @@ public sealed class SettingsViewModel : ObservableObject
         Action cancel,
         Action afterSave,
         Action<string> showStatus,
-        IAppLogger? loggingService = null)
+        IAppLogger? loggingService = null,
+        bool? runOffUiThread = null,
+        bool autoSaveOnChange = false)
     {
         _loadSettingsUseCase = loadSettingsUseCase;
         _cancel = cancel;
@@ -72,6 +88,12 @@ public sealed class SettingsViewModel : ObservableObject
         _dialogService = dialogService;
         _clipboardService = clipboardService;
         _spotifyConnectionUseCase = spotifyConnectionUseCase;
+        _autoSaveOnChange = autoSaveOnChange;
+        _runOffUiThread = runOffUiThread
+            ?? string.Equals(
+                SynchronizationContext.Current?.GetType().Name,
+                "DispatcherSynchronizationContext",
+                StringComparison.Ordinal);
         _settings = loadSettingsUseCase.Execute();
 
         _bringWindowToFrontOnHotkey = _settings.BringWindowToFrontOnHotkey;
@@ -79,25 +101,34 @@ public sealed class SettingsViewModel : ObservableObject
         _restoreClipboardAfterPaste = _settings.RestoreClipboardAfterPaste;
         _autoBackupEnabled = _settings.AutoBackupEnabled;
         _backupFolderPath = _settings.BackupFolderPath;
-        var startupState = _startupRegistrationUseCase.GetState();
-        var normalizedStartup = StartupRegistrationRules.Normalize(
-            startupState.IsEnabled,
-            startupState.RunAsAdministrator);
-        _launchAtStartup = normalizedStartup.LaunchAtStartup;
-        _runAsAdministratorAtStartup = normalizedStartup.RunAsAdministrator;
+
+        if (_runOffUiThread)
+        {
+            _ = LoadStartupRegistrationStateAsync();
+        }
+        else
+        {
+            ApplyStartupRegistrationState(_startupRegistrationUseCase.GetState());
+        }
+
         RefreshSpotifyConnectionState();
 
-        SaveCommand = new RelayCommand(Save);
-        BackCommand = new RelayCommand(_cancel);
-        ChooseBackupFolderCommand = new RelayCommand(ChooseBackupFolder);
-        CreateManualBackupCommand = new RelayCommand(CreateManualBackup);
-        RestoreBackupCommand = new RelayCommand(RestoreBackup);
+        _saveCommand = new AsyncRelayCommand(SaveAsync, () => !IsBusy);
+        _createManualBackupCommand = new AsyncRelayCommand(CreateManualBackupAsync, () => !IsBusy);
+        _restoreBackupCommand = new AsyncRelayCommand(RestoreBackupAsync, () => !IsBusy);
+        _startSpotifyConnectionCommand = new AsyncRelayCommand(StartSpotifyConnectionAsync, () => !IsSpotifyConnectionBusy);
+
+        SaveCommand = _saveCommand;
+        BackCommand = new RelayCommand(CancelAndReturn);
+        ChooseBackupFolderCommand = new RelayCommand(ChooseBackupFolder, () => !IsBusy);
+        CreateManualBackupCommand = _createManualBackupCommand;
+        RestoreBackupCommand = _restoreBackupCommand;
         ShowSpotifyConnectionFieldsCommand = new RelayCommand(RevealSpotifyConnectionFields);
         OpenSpotifyDeveloperDashboardCommand = new RelayCommand(OpenSpotifyDeveloperDashboard);
         CopySpotifyAppNameExampleCommand = new RelayCommand(() => CopySpotifyProperty(SpotifyCopyTarget.AppName));
         CopySpotifyAppDescriptionExampleCommand = new RelayCommand(() => CopySpotifyProperty(SpotifyCopyTarget.AppDescription));
         CopySpotifyRedirectUriCommand = new RelayCommand(() => CopySpotifyProperty(SpotifyCopyTarget.RedirectUri));
-        StartSpotifyConnectionCommand = new AsyncRelayCommand(StartSpotifyConnectionAsync);
+        StartSpotifyConnectionCommand = _startSpotifyConnectionCommand;
         DisconnectSpotifyCommand = new RelayCommand(DisconnectSpotify);
     }
 
@@ -117,30 +148,54 @@ public sealed class SettingsViewModel : ObservableObject
         "관리자 권한 앱, 보호된 입력창, 보안 프로그램, 일부 게임에서는 DeckDeckDeck도 같은 권한으로 실행해야 붙여넣기가 동작할 수 있습니다.";
 
     public string StartupPermissionNotice =>
-        "관리자 권한으로 시작하면 저장할 때 Windows 확인창이 표시될 수 있습니다. 변경 내용은 다음 Windows 로그인부터 적용됩니다.";
+        "관리자 권한으로 시작을 켜면 Windows 확인창이 표시될 수 있습니다. 변경 내용은 다음 Windows 로그인부터 적용됩니다.";
 
     public bool BringWindowToFrontOnHotkey
     {
         get => _bringWindowToFrontOnHotkey;
-        set => SetProperty(ref _bringWindowToFrontOnHotkey, value);
+        set
+        {
+            if (SetProperty(ref _bringWindowToFrontOnHotkey, value))
+            {
+                TriggerAutoSave();
+            }
+        }
     }
 
     public bool AutoHideAfterPaste
     {
         get => _autoHideAfterPaste;
-        set => SetProperty(ref _autoHideAfterPaste, value);
+        set
+        {
+            if (SetProperty(ref _autoHideAfterPaste, value))
+            {
+                TriggerAutoSave();
+            }
+        }
     }
 
     public bool RestoreClipboardAfterPaste
     {
         get => _restoreClipboardAfterPaste;
-        set => SetProperty(ref _restoreClipboardAfterPaste, value);
+        set
+        {
+            if (SetProperty(ref _restoreClipboardAfterPaste, value))
+            {
+                TriggerAutoSave();
+            }
+        }
     }
 
     public bool AutoBackupEnabled
     {
         get => _autoBackupEnabled;
-        set => SetProperty(ref _autoBackupEnabled, value);
+        set
+        {
+            if (SetProperty(ref _autoBackupEnabled, value))
+            {
+                TriggerAutoSave();
+            }
+        }
     }
 
     public bool LaunchAtStartup
@@ -153,20 +208,37 @@ public sealed class SettingsViewModel : ObservableObject
                 return;
             }
 
+            _startupSettingEditedByUser = true;
             OnPropertyChanged(nameof(CanRunAsAdministratorAtStartup));
             if (!StartupRegistrationRules.CanRunAsAdministrator(value))
             {
-                RunAsAdministratorAtStartup = false;
+                _suppressAutoSave = true;
+                try
+                {
+                    RunAsAdministratorAtStartup = false;
+                }
+                finally
+                {
+                    _suppressAutoSave = false;
+                }
             }
+
+            TriggerAutoSave();
         }
     }
 
     public bool RunAsAdministratorAtStartup
     {
         get => _runAsAdministratorAtStartup;
-        set => SetProperty(
-            ref _runAsAdministratorAtStartup,
-            StartupRegistrationRules.Normalize(LaunchAtStartup, value).RunAsAdministrator);
+        set
+        {
+            var normalized = StartupRegistrationRules.Normalize(LaunchAtStartup, value).RunAsAdministrator;
+            if (SetProperty(ref _runAsAdministratorAtStartup, normalized))
+            {
+                _startupSettingEditedByUser = true;
+                TriggerAutoSave();
+            }
+        }
     }
 
     public bool CanRunAsAdministratorAtStartup =>
@@ -232,11 +304,42 @@ public sealed class SettingsViewModel : ObservableObject
 
     public bool ShowSpotifyConnectedActions => IsSpotifyConnected;
 
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (!SetProperty(ref _isBusy, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(IsNotBusy));
+            _saveCommand.NotifyCanExecuteChanged();
+            _createManualBackupCommand.NotifyCanExecuteChanged();
+            _restoreBackupCommand.NotifyCanExecuteChanged();
+            (ChooseBackupFolderCommand as RelayCommand)?.NotifyCanExecuteChanged();
+        }
+    }
+
+    public bool IsNotBusy => !IsBusy;
+
     public bool IsSpotifyConnectionBusy
     {
         get => _isSpotifyConnectionBusy;
-        private set => SetProperty(ref _isSpotifyConnectionBusy, value);
+        private set
+        {
+            if (!SetProperty(ref _isSpotifyConnectionBusy, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(IsNotSpotifyConnectionBusy));
+            _startSpotifyConnectionCommand.NotifyCanExecuteChanged();
+        }
     }
+
+    public bool IsNotSpotifyConnectionBusy => !IsSpotifyConnectionBusy;
 
     public string SpotifyClientIdInput
     {
@@ -292,11 +395,102 @@ public sealed class SettingsViewModel : ObservableObject
 
     public ICommand DisconnectSpotifyCommand { get; }
 
-    private void Save()
+    public void OnDeactivated()
     {
+        _isDeactivated = true;
+        CancelAndDispose(ref _startupLoadCts);
+        CancelAndDispose(ref _spotifyConnectionCts);
+    }
+
+    private void CancelAndReturn()
+    {
+        OnDeactivated();
+        if (_hasAutoSavedChanges)
+        {
+            _afterSave();
+            return;
+        }
+
+        _cancel();
+    }
+
+    private async Task LoadStartupRegistrationStateAsync()
+    {
+        var cts = new CancellationTokenSource();
+        var previous = Interlocked.Exchange(ref _startupLoadCts, cts);
+        previous?.Cancel();
+        previous?.Dispose();
+
         try
         {
-            var result = _saveAppPreferencesUseCase.Execute(new SaveAppPreferencesRequest(
+            var state = await Task.Run(() => _startupRegistrationUseCase.GetState(), cts.Token);
+            if (_isDeactivated || cts.IsCancellationRequested || _startupSettingEditedByUser)
+            {
+                return;
+            }
+
+            ApplyStartupRegistrationState(state);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            _loggingService?.Log("Startup registration state load failed.", ex);
+        }
+        finally
+        {
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _startupLoadCts, null, cts), cts))
+            {
+                cts.Dispose();
+            }
+        }
+    }
+
+    private void ApplyStartupRegistrationState(StartupRegistrationState startupState)
+    {
+        var normalizedStartup = StartupRegistrationRules.Normalize(
+            startupState.IsEnabled,
+            startupState.RunAsAdministrator);
+        _launchAtStartup = normalizedStartup.LaunchAtStartup;
+        _runAsAdministratorAtStartup = normalizedStartup.RunAsAdministrator;
+        OnPropertyChanged(nameof(LaunchAtStartup));
+        OnPropertyChanged(nameof(RunAsAdministratorAtStartup));
+        OnPropertyChanged(nameof(CanRunAsAdministratorAtStartup));
+    }
+
+    private Task<T> RunWorkAsync<T>(Func<T> work) =>
+        _runOffUiThread ? Task.Run(work) : Task.FromResult(work());
+
+    private void TriggerAutoSave()
+    {
+        if (!_autoSaveOnChange || _suppressAutoSave || _isDeactivated)
+        {
+            return;
+        }
+
+        if (IsBusy)
+        {
+            _pendingAutoSave = true;
+            return;
+        }
+
+        _ = SavePreferencesCoreAsync(closeAfterSave: false);
+    }
+
+    private Task SaveAsync() => SavePreferencesCoreAsync(closeAfterSave: true);
+
+    private async Task SavePreferencesCoreAsync(bool closeAfterSave)
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            var request = new SaveAppPreferencesRequest(
                 new SaveSettingsRequest(
                     BringWindowToFrontOnHotkey,
                     AutoHideAfterPaste,
@@ -305,7 +499,14 @@ public sealed class SettingsViewModel : ObservableObject
                     BackupFolderPath),
                 new StartupRegistrationSettings(
                     LaunchAtStartup,
-                    RunAsAdministratorAtStartup)));
+                    RunAsAdministratorAtStartup));
+
+            if (_runOffUiThread && closeAfterSave)
+            {
+                _showStatus("설정을 저장하는 중...");
+            }
+
+            var result = await RunWorkAsync(() => _saveAppPreferencesUseCase.Execute(request));
 
             if (result is { Succeeded: false, FailureKind: SaveAppPreferencesFailureKind.StartupRegistration })
             {
@@ -317,21 +518,47 @@ public sealed class SettingsViewModel : ObservableObject
             if (!result.Succeeded)
             {
                 ErrorMessage = result.ErrorMessage ?? string.Empty;
+                _showStatus(ErrorMessage);
                 return;
             }
 
+            ErrorMessage = string.Empty;
             _showStatus("설정을 저장했습니다.");
-            _afterSave();
+            if (closeAfterSave)
+            {
+                OnDeactivated();
+                _afterSave();
+            }
+            else
+            {
+                _hasAutoSavedChanges = true;
+            }
         }
         catch (Exception ex)
         {
             ErrorMessage = "설정을 저장하지 못했습니다.";
+            _showStatus(ErrorMessage);
             _loggingService?.Log("Settings save failed.", ex);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+
+        if (_pendingAutoSave && !_isDeactivated)
+        {
+            _pendingAutoSave = false;
+            await SavePreferencesCoreAsync(closeAfterSave: false);
         }
     }
 
     private void ChooseBackupFolder()
     {
+        if (IsBusy)
+        {
+            return;
+        }
+
         if (_dialogService.SelectBackupFolder() is not { } selectedPath)
         {
             return;
@@ -339,25 +566,56 @@ public sealed class SettingsViewModel : ObservableObject
 
         BackupFolderPath = selectedPath;
         ErrorMessage = string.Empty;
+        TriggerAutoSave();
     }
 
-    private void CreateManualBackup()
+    private async Task CreateManualBackupAsync()
     {
-        var result = _createManualBackupUseCase.Execute(BackupFolderPath);
-        if (!result.Succeeded)
+        if (IsBusy)
         {
-            ErrorMessage = result.ErrorMessage ?? "백업을 만들지 못했습니다.";
-            _showStatus(ErrorMessage);
             return;
         }
 
-        _settings.LastBackupCreatedAt = _loadSettingsUseCase.Execute().LastBackupCreatedAt;
-        ErrorMessage = string.Empty;
-        _showStatus($"백업을 만들었습니다: {Path.GetFileName(result.BackupPath)}");
+        IsBusy = true;
+        try
+        {
+            var targetFolder = BackupFolderPath;
+            if (_runOffUiThread)
+            {
+                _showStatus("백업을 만드는 중...");
+            }
+
+            var result = await RunWorkAsync(() => _createManualBackupUseCase.Execute(targetFolder));
+            if (!result.Succeeded)
+            {
+                ErrorMessage = result.ErrorMessage ?? "백업을 만들지 못했습니다.";
+                _showStatus(ErrorMessage);
+                return;
+            }
+
+            _settings.LastBackupCreatedAt = _loadSettingsUseCase.Execute().LastBackupCreatedAt;
+            ErrorMessage = string.Empty;
+            _showStatus($"백업을 만들었습니다: {Path.GetFileName(result.BackupPath)}");
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = "백업을 만들지 못했습니다.";
+            _showStatus(ErrorMessage);
+            _loggingService?.Log("Manual backup failed.", ex);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
-    private void RestoreBackup()
+    private async Task RestoreBackupAsync()
     {
+        if (IsBusy)
+        {
+            return;
+        }
+
         if (_dialogService.SelectBackupZipFile() is not { } selectedPath)
         {
             return;
@@ -370,19 +628,38 @@ public sealed class SettingsViewModel : ObservableObject
             return;
         }
 
-        var result = _restoreBackupUseCase.Execute(selectedPath);
-        if (!result.Succeeded)
+        IsBusy = true;
+        try
         {
-            ErrorMessage = result.ErrorMessage ?? "백업 ZIP을 복원하지 못했습니다.";
-            _showStatus(ErrorMessage);
-            return;
-        }
+            if (_runOffUiThread)
+            {
+                _showStatus("백업을 복원하는 중...");
+            }
 
-        ErrorMessage = string.Empty;
-        _showStatus($"백업 ZIP 복원이 완료되었습니다. 앱을 다시 시작해 주세요. 안전 백업: {Path.GetFileName(result.SafetyBackupPath)}");
-        _dialogService.ShowInformation(
-            "백업 ZIP 복원 완료",
-            "백업 ZIP 복원이 완료되었습니다.\n앱을 닫았다가 다시 열면 복원된 설정과 키 슬롯이 표시됩니다.");
+            var result = await RunWorkAsync(() => _restoreBackupUseCase.Execute(selectedPath));
+            if (!result.Succeeded)
+            {
+                ErrorMessage = result.ErrorMessage ?? "백업 ZIP을 복원하지 못했습니다.";
+                _showStatus(ErrorMessage);
+                return;
+            }
+
+            ErrorMessage = string.Empty;
+            _showStatus($"백업 ZIP 복원이 완료되었습니다. 앱을 다시 시작해 주세요. 안전 백업: {Path.GetFileName(result.SafetyBackupPath)}");
+            _dialogService.ShowInformation(
+                "백업 ZIP 복원 완료",
+                "백업 ZIP 복원이 완료되었습니다.\n앱을 닫았다가 다시 열면 복원된 설정과 키 슬롯이 표시됩니다.");
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = "백업 ZIP을 복원하지 못했습니다.";
+            _showStatus(ErrorMessage);
+            _loggingService?.Log("Backup restore failed.", ex);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     private void RevealSpotifyConnectionFields()
@@ -455,11 +732,21 @@ public sealed class SettingsViewModel : ObservableObject
             return;
         }
 
+        var cts = new CancellationTokenSource();
+        var previous = Interlocked.Exchange(ref _spotifyConnectionCts, cts);
+        previous?.Cancel();
+        previous?.Dispose();
+
         try
         {
             IsSpotifyConnectionBusy = true;
             ErrorMessage = string.Empty;
-            var result = await _spotifyConnectionUseCase.ConnectAsync(SpotifyClientIdInput);
+            var result = await _spotifyConnectionUseCase.ConnectAsync(SpotifyClientIdInput, cts.Token);
+            if (_isDeactivated || cts.IsCancellationRequested)
+            {
+                return;
+            }
+
             if (!result.Succeeded)
             {
                 ErrorMessage = result.ErrorMessage ?? "Spotify 연결에 실패했습니다.";
@@ -471,6 +758,9 @@ public sealed class SettingsViewModel : ObservableObject
             ShowSpotifyConnectionFields = false;
             _showStatus("Spotify 연결됨.");
         }
+        catch (OperationCanceledException)
+        {
+        }
         catch (Exception ex)
         {
             ErrorMessage = "Spotify 연결에 실패했습니다.";
@@ -478,7 +768,33 @@ public sealed class SettingsViewModel : ObservableObject
         }
         finally
         {
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _spotifyConnectionCts, null, cts), cts))
+            {
+                cts.Dispose();
+            }
+
             IsSpotifyConnectionBusy = false;
+        }
+    }
+
+    private static void CancelAndDispose(ref CancellationTokenSource? slot)
+    {
+        var cts = Interlocked.Exchange(ref slot, null);
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            cts.Dispose();
         }
     }
 
@@ -510,6 +826,8 @@ public sealed class SettingsViewModel : ObservableObject
                 $"Spotify 연결되어 있음 ({name})",
             { IsConnected: true } =>
                 "Spotify 연결되어 있음",
+            { NeedsReconnection: true } =>
+                "Spotify 인증 정보를 복원하지 못했습니다. 다시 연결해 주세요.",
             _ =>
                 "Spotify 연결되어 있지 않음"
         };

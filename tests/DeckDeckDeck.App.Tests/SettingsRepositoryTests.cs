@@ -6,6 +6,7 @@ using DeckDeckDeck.App.Infrastructure.Gateways;
 using DeckDeckDeck.App.Infrastructure.Persistence;
 using DeckDeckDeck.App.Infrastructure.Platform;
 using DeckDeckDeck.App.Infrastructure.Storage;
+using DeckDeckDeck.App.UseCases;
 using DeckDeckDeck.App.UseCases.Ports;
 using DeckDeckDeck.App.ViewModels;
 using DeckDeckDeck.App.Views;
@@ -197,6 +198,28 @@ public sealed class SettingsRepositoryTests
         Assert.Equal(createdAt, reloaded.LastBackupCreatedAt);
     }
 
+    [Fact]
+    public void SettingsLoadFlagsSpotifyTokenDecryptionFailureWhenStoredTokenIsCorrupted()
+    {
+        var services = CreateServices();
+        var settings = services.SettingsRepository.Load();
+        settings.SpotifyClientId = "client-id";
+        settings.SpotifyAccessToken = "access-token";
+        settings.SpotifyRefreshToken = "refresh-token";
+        services.SettingsRepository.Save(settings);
+
+        OverwriteSettingValue(services.Storage.DatabasePath, "spotifyAccessToken", "not-valid-base64!!!");
+
+        var reloaded = CreateServices(services.Storage.AppDataPath).SettingsRepository.Load();
+        Assert.Equal("client-id", reloaded.SpotifyClientId);
+        Assert.Equal(string.Empty, reloaded.SpotifyAccessToken);
+        Assert.True(reloaded.SpotifyTokenDecryptionFailed);
+
+        var state = SpotifyConnectionState.FromSettings(reloaded);
+        Assert.False(state.IsConnected);
+        Assert.True(state.NeedsReconnection);
+    }
+
     private static string ReadSettingValue(string databasePath, string key)
     {
         SqliteConnection.ClearAllPools();
@@ -208,6 +231,19 @@ public sealed class SettingsRepositoryTests
         command.Parameters.AddWithValue("$key", key);
 
         return Assert.IsType<string>(command.ExecuteScalar());
+    }
+
+    private static void OverwriteSettingValue(string databasePath, string key, string value)
+    {
+        SqliteConnection.ClearAllPools();
+        using var connection = new SqliteConnection($"Data Source={databasePath}");
+        connection.Open();
+
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE Settings SET Value = $value WHERE Key = $key";
+        command.Parameters.AddWithValue("$key", key);
+        command.Parameters.AddWithValue("$value", value);
+        command.ExecuteNonQuery();
     }
 
     private static void DeleteSettingValue(string databasePath, string key)

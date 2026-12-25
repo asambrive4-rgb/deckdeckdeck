@@ -131,24 +131,32 @@ public partial class NumpadGridView : UserControl
 
     private void Slot_DragOver(object sender, DragEventArgs e)
     {
-        if (!TryGetDropTarget(sender, e, out var target, out var sourceKey))
+        if (TryGetDropTarget(sender, e, out var target, out var sourceKey))
         {
-            e.Effects = DragDropEffects.None;
-            ClearDropHighlight();
+            if (!target.CanAcceptDrop || target.SlotKey == sourceKey)
+            {
+                e.Effects = DragDropEffects.None;
+                ClearDropHighlight();
+                e.Handled = true;
+                return;
+            }
+
+            e.Effects = DragDropEffects.Move;
+            SetDropHighlight(target);
             e.Handled = true;
             return;
         }
 
-        if (!target.CanAcceptDrop || target.SlotKey == sourceKey)
+        if (TryGetExternalDropTarget(sender, e, out var externalTarget, out _))
         {
-            e.Effects = DragDropEffects.None;
-            ClearDropHighlight();
+            e.Effects = DragDropEffects.Copy;
+            SetDropHighlight(externalTarget);
             e.Handled = true;
             return;
         }
 
-        e.Effects = DragDropEffects.Move;
-        SetDropHighlight(target);
+        e.Effects = DragDropEffects.None;
+        ClearDropHighlight();
         e.Handled = true;
     }
 
@@ -163,24 +171,107 @@ public partial class NumpadGridView : UserControl
 
     private void Slot_Drop(object sender, DragEventArgs e)
     {
-        if (!TryGetDropTarget(sender, e, out var target, out var sourceKey)
-            || !target.CanAcceptDrop
-            || target.SlotKey == sourceKey)
+        if (TryGetDropTarget(sender, e, out var target, out var sourceKey))
         {
-            e.Effects = DragDropEffects.None;
+            if (!target.CanAcceptDrop || target.SlotKey == sourceKey)
+            {
+                e.Effects = DragDropEffects.None;
+                ClearDropHighlight();
+                e.Handled = true;
+                return;
+            }
+
             ClearDropHighlight();
+            if (DataContext is NumpadGridViewModel grid)
+            {
+                grid.RequestReorder(sourceKey, target.SlotKey);
+            }
+
+            e.Effects = DragDropEffects.Move;
             e.Handled = true;
             return;
         }
 
-        ClearDropHighlight();
-        if (DataContext is NumpadGridViewModel grid)
+        if (TryGetExternalDropTarget(sender, e, out var externalTarget, out var payload))
         {
-            grid.RequestReorder(sourceKey, target.SlotKey);
+            ClearDropHighlight();
+            if (DataContext is NumpadGridViewModel grid)
+            {
+                grid.RequestExternalDrop(externalTarget.SlotKey, payload);
+            }
+
+            e.Effects = DragDropEffects.Copy;
+            e.Handled = true;
+            return;
         }
 
-        e.Effects = DragDropEffects.Move;
+        e.Effects = DragDropEffects.None;
+        ClearDropHighlight();
         e.Handled = true;
+    }
+
+    private bool TryGetExternalDropTarget(
+        object sender,
+        DragEventArgs e,
+        out SlotViewModel target,
+        out ExternalSlotDropPayload payload)
+    {
+        target = null!;
+        payload = null!;
+
+        if (DataContext is not NumpadGridViewModel { CanAcceptExternalDrop: true })
+        {
+            return false;
+        }
+
+        var slot = FindSlotViewModel(sender as DependencyObject)
+            ?? FindSlotViewModel(e.OriginalSource as DependencyObject);
+        if (slot is null || !slot.CanAcceptDrop || !slot.IsEmpty)
+        {
+            return false;
+        }
+
+        if (!TryExtractExternalDropPayload(e.Data, out payload))
+        {
+            return false;
+        }
+
+        target = slot;
+        return true;
+    }
+
+    private static bool TryExtractExternalDropPayload(IDataObject data, out ExternalSlotDropPayload payload)
+    {
+        payload = null!;
+
+        if (data.GetDataPresent(DataFormats.FileDrop)
+            && data.GetData(DataFormats.FileDrop) is string[] files
+            && files.Length > 0
+            && !string.IsNullOrWhiteSpace(files[0]))
+        {
+            payload = ExternalSlotDropPayload.FromFileOrFolder(files[0].Trim());
+            return true;
+        }
+
+        var text = data.GetDataPresent(DataFormats.UnicodeText)
+            ? data.GetData(DataFormats.UnicodeText) as string
+            : data.GetDataPresent(DataFormats.Text)
+                ? data.GetData(DataFormats.Text) as string
+                : null;
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            var firstLine = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim();
+            if (!string.IsNullOrWhiteSpace(firstLine)
+                && (firstLine.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                    || firstLine.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                && Uri.TryCreate(firstLine, UriKind.Absolute, out _))
+            {
+                payload = ExternalSlotDropPayload.FromUrl(firstLine);
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private bool TryGetDropTarget(

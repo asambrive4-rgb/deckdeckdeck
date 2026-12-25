@@ -113,12 +113,13 @@ public static partial class WebPageMetadataRules
             return new WebPageParsedMetadata(null, null, false);
         }
 
-        var metaTags = ParseAttributes(MetaTagRegex().Matches(html));
-        var linkTags = ParseAttributes(LinkTagRegex().Matches(html));
+        var sanitizedHtml = StripNonMetadataBlocks(html);
+        var metaTags = ParseAttributes(MetaTagRegex().Matches(sanitizedHtml));
+        var linkTags = ParseAttributes(LinkTagRegex().Matches(sanitizedHtml));
 
         var rawTitle = FindMetaContent(metaTags, "og:title")
             ?? FindMetaContent(metaTags, "twitter:title")
-            ?? ExtractTitleElement(html);
+            ?? ExtractTitleElement(sanitizedHtml);
         var title = CleanTitle(rawTitle);
 
         var rawImage = FindMetaContent(metaTags, "og:image:secure_url")
@@ -333,6 +334,22 @@ public static partial class WebPageMetadataRules
 
         return false;
     }
+
+    private static string StripNonMetadataBlocks(string html)
+    {
+        var withoutComments = HtmlCommentRegex().Replace(html, string.Empty);
+        var withoutScripts = ScriptBlockRegex().Replace(withoutComments, string.Empty);
+        return StyleBlockRegex().Replace(withoutScripts, string.Empty);
+    }
+
+    [GeneratedRegex(@"<!--.*?-->", RegexOptions.Singleline)]
+    private static partial Regex HtmlCommentRegex();
+
+    [GeneratedRegex(@"<script\b[^>]*>.*?</script>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex ScriptBlockRegex();
+
+    [GeneratedRegex(@"<style\b[^>]*>.*?</style>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex StyleBlockRegex();
 
     [GeneratedRegex(@"<meta\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex MetaTagRegex();

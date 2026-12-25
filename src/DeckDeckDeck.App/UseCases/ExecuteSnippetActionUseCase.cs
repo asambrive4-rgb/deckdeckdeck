@@ -23,7 +23,8 @@ public sealed class ExecuteSnippetActionUseCase(
     IBluetoothDeviceControlGateway? bluetoothDeviceControlGateway = null,
     IAndroidRemoteInstallGateway? androidRemoteInstallGateway = null,
     ISettingsRepository? settingsRepository = null,
-    ISnippetRepository? snippetRepository = null)
+    ISnippetRepository? snippetRepository = null,
+    IDefaultBrowserGateway? defaultBrowserGateway = null)
 {
     public async Task<ExecuteSnippetActionResult> ExecuteAsync(
         ExecuteSnippetActionRequest request,
@@ -346,15 +347,20 @@ public sealed class ExecuteSnippetActionUseCase(
         (action.MediaProvider ?? SnippetMediaProvider.System) switch
         {
             SnippetMediaProvider.Spotify => ExecuteSpotifyMediaSnippetAsync(action, settings, cancellationToken),
-            SnippetMediaProvider.System => Task.FromResult(ExecuteSystemMediaSnippet(action, settings)),
+            SnippetMediaProvider.System => ExecuteSystemMediaSnippetAsync(action, settings, cancellationToken),
             _ => Task.FromResult(ReportMediaActionFailure(action, "지원하지 않는 미디어 제공자입니다."))
         };
 
-    private ExecuteSnippetActionResult ExecuteSystemMediaSnippet(ExecutableAction action, AppSettings settings)
+    private async Task<ExecuteSnippetActionResult> ExecuteSystemMediaSnippetAsync(
+        ExecutableAction action,
+        AppSettings settings,
+        CancellationToken cancellationToken)
     {
         try
         {
-            return mediaActionGateway.TryExecute(action.MediaCommand ?? SnippetMediaCommand.PlayPause)
+            return await mediaActionGateway.TryExecuteAsync(
+                action.MediaCommand ?? SnippetMediaCommand.PlayPause,
+                cancellationToken)
                 ? ExecuteSnippetActionResult.Success(settings.AutoHideAfterPaste, $"{action.Title} 미디어 명령 실행됨")
                 : ReportMediaActionFailure(action, "Windows 미디어 키 입력을 보내지 못했습니다.");
         }
@@ -404,9 +410,15 @@ public sealed class ExecuteSnippetActionUseCase(
                 ? ExecuteSnippetActionResult.Success(
                     shouldHideWindow: settings.AutoHideAfterPaste,
                     statusMessage: string.IsNullOrWhiteSpace(action.Title)
-                        ? (bluetoothCommand.Action == BluetoothAudioActionKind.Connect ? "블루투스 연결 실행됨" : "블루투스 연결 해제 실행됨")
-                        : (bluetoothCommand.Action == BluetoothAudioActionKind.Connect ? $"{action.Title} 블루투스 연결 실행됨" : $"{action.Title} 블루투스 연결 해제 실행됨"))
+                        ? (bluetoothCommand.Action == BluetoothAudioActionKind.Connect ? "블루투스 연결 요청됨" : "블루투스 연결 해제 요청됨")
+                        : (bluetoothCommand.Action == BluetoothAudioActionKind.Connect ? $"{action.Title} 블루투스 연결 요청됨" : $"{action.Title} 블루투스 연결 해제 요청됨"))
                 : ReportTerminalCommandFailure(action, "블루투스 기기 연결/해제에 실패했습니다. 기기 전원과 페어링 상태를 확인해 주세요.");
+        }
+
+        if (TerminalCommandParameterRules.TryParseDefaultBrowserCommand(commandTemplate, out var browserPreset, allowEmptyTarget: true)
+            && defaultBrowserGateway is not null)
+        {
+            return ExecuteDefaultBrowser(action, browserPreset, settings);
         }
 
         if (!TryResolveTerminalCommand(action, commandTemplate, out var command, out var isAdbPair, out var resolveFailure))
@@ -461,6 +473,25 @@ public sealed class ExecuteSnippetActionUseCase(
         catch (Exception ex)
         {
             return ReportTerminalCommandFailure(action, "화면 끄기를 실행하지 못했습니다.", ex);
+        }
+    }
+
+    private ExecuteSnippetActionResult ExecuteDefaultBrowser(
+        ExecutableAction action,
+        DefaultBrowserPreset preset,
+        AppSettings settings)
+    {
+        try
+        {
+            return defaultBrowserGateway?.TryOpenDefaultBrowserSettings(preset) == true
+                ? ExecuteSnippetActionResult.Success(
+                    shouldHideWindow: settings.AutoHideAfterPaste,
+                    statusMessage: $"{preset.SearchName} 복사됨 · 기본 앱 설정에서 [기본값으로 설정]을 눌러 주세요")
+                : ReportTerminalCommandFailure(action, "Windows 기본 앱 설정 창을 열지 못했습니다.");
+        }
+        catch (Exception ex)
+        {
+            return ReportTerminalCommandFailure(action, "기본 브라우저 설정 창을 열지 못했습니다.", ex);
         }
     }
 

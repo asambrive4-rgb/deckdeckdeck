@@ -5,19 +5,37 @@ using DeckDeckDeck.App.Models;
 
 namespace DeckDeckDeck.App.ViewModels;
 
+public enum ExternalSlotDropKind
+{
+    FileOrFolder,
+    Url
+}
+
+public sealed record ExternalSlotDropPayload(ExternalSlotDropKind Kind, string Value)
+{
+    public static ExternalSlotDropPayload FromFileOrFolder(string path) =>
+        new(ExternalSlotDropKind.FileOrFolder, path);
+
+    public static ExternalSlotDropPayload FromUrl(string url) =>
+        new(ExternalSlotDropKind.Url, url);
+}
+
 public sealed class NumpadGridViewModel
 {
     private readonly Dictionary<SlotKey, SlotViewModel> _slotsByKey;
     private readonly Action<SlotKey, SlotKey>? _onReorder;
+    private readonly Action<SlotKey, ExternalSlotDropPayload>? _onExternalDrop;
 
     public NumpadGridViewModel(
         IEnumerable<SlotViewModel> slots,
         HotkeyTileViewModel? hotkeyTile = null,
-        Action<SlotKey, SlotKey>? onReorder = null)
+        Action<SlotKey, SlotKey>? onReorder = null,
+        Action<SlotKey, ExternalSlotDropPayload>? onExternalDrop = null)
     {
         Slots = slots.ToList();
         HotkeyTile = hotkeyTile ?? HotkeyTileViewModel.Disabled();
         _onReorder = onReorder;
+        _onExternalDrop = onExternalDrop;
         _slotsByKey = Slots.ToDictionary(slot => slot.SlotKey);
 
         Numpad0 = GetRequiredSlot(SlotKey.Numpad0);
@@ -40,6 +58,8 @@ public sealed class NumpadGridViewModel
     public IReadOnlyList<SlotViewModel> Slots { get; }
 
     public HotkeyTileViewModel HotkeyTile { get; }
+
+    public bool CanAcceptExternalDrop => _onExternalDrop is not null;
 
     public SlotViewModel Numpad0 { get; }
 
@@ -82,6 +102,11 @@ public sealed class NumpadGridViewModel
     public void RequestReorder(SlotKey sourceSlotKey, SlotKey targetSlotKey)
     {
         if (sourceSlotKey != targetSlotKey) _onReorder?.Invoke(sourceSlotKey, targetSlotKey);
+    }
+
+    public void RequestExternalDrop(SlotKey targetSlotKey, ExternalSlotDropPayload payload)
+    {
+        _onExternalDrop?.Invoke(targetSlotKey, payload);
     }
 
     private SlotViewModel GetRequiredSlot(SlotKey slotKey)

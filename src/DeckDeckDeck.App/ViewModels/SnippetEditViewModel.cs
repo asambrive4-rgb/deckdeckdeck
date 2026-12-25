@@ -1,4 +1,4 @@
-// 역할: 텍스트 스니펫 및 동작(URL, 파일, 앱, 미디어, 블루투스, Android 원격설치, 폴더 등) 편집 화면의 입력 필드와 웹 프로필 사진·이름 자동 불러오기를 관리하는 화면 모델입니다.
+// 역할: 텍스트 스니펫 및 동작(URL, 파일, 앱, 미디어, 블루투스, Android 원격설치, 폴더 등) 편집 화면의 입력 필드와 비동기 패키지 내보내기/가져오기·ADB 스캔 취소·웹 프로필 자동 불러오기를 관리하는 화면 모델입니다.
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
@@ -12,7 +12,7 @@ using DeckDeckDeck.App.UseCases.Ports;
 
 namespace DeckDeckDeck.App.ViewModels;
 
-public sealed class SnippetEditViewModel : ObservableObject
+public sealed class SnippetEditViewModel : ObservableObject, IViewDeactivationHandler
 {
     private readonly Action _afterDelete;
     private readonly Action<Snippet> _afterSave;
@@ -45,6 +45,8 @@ public sealed class SnippetEditViewModel : ObservableObject
     private BluetoothAudioActionKind _bluetoothControlAction = BluetoothAudioActionKind.Connect;
     private string _bluetoothTarget = string.Empty;
     private bool _isBluetoothPresetSelected;
+    private string _selectedDefaultBrowserKey = TerminalCommandParameterRules.DefaultBrowserPresets[0].Key;
+    private bool _isDefaultBrowserPresetSelected;
     private bool _hasAutoFilledTitle;
     private bool _hasAutoFilledDescription;
     private bool _isSlotEnabled;
@@ -52,11 +54,22 @@ public sealed class SnippetEditViewModel : ObservableObject
     private SnippetTransferTargetContainer? _selectedTransferContainer;
     private IReadOnlyList<SnippetTransferTargetSlot> _transferTargetSlots;
     private SnippetTransferTargetSlot? _selectedTransferTarget;
+    private readonly bool _runOffUiThread;
+    private readonly AsyncRelayCommand _exportSnippetPackageCommand;
+    private readonly AsyncRelayCommand _importSnippetPackageCommand;
+    private readonly AsyncRelayCommand _testExecuteCommand;
+    private readonly Func<ExecutableAction, Task>? _testExecuteAction;
     private CancellationTokenSource? _webMetadataCts;
+    private CancellationTokenSource? _remoteInstallDeviceScanCts;
+    private long _remoteInstallDeviceScanVersion;
+    private bool _isPackageTransferBusy;
+    private bool _isTestExecuting;
+    private bool _isDeactivated;
     private bool _isFetchingWebMetadata;
     private string _webMetadataStatusMessage = string.Empty;
     private string? _lastFetchedWebUrl;
     private bool _hasAutoFetchedWebImage;
+    private ActionEditorPanel _lastNonFolderPanel = ActionEditorPanel.Paste;
 
     public SnippetEditViewModel(
         Category category,
@@ -80,7 +93,8 @@ public sealed class SnippetEditViewModel : ObservableObject
         IWebPageMetadataGateway? webPageMetadataGateway = null,
         IClipboardImageReader? clipboardImageReader = null,
         ExportSnippetPackageUseCase? exportSnippetPackageUseCase = null,
-        ImportSnippetPackageUseCase? importSnippetPackageUseCase = null)
+        ImportSnippetPackageUseCase? importSnippetPackageUseCase = null,
+        Func<ExecutableAction, Task>? testExecuteAction = null)
     {
         CategoryId = category.Id;
         CategoryName = category.Name;
@@ -100,7 +114,12 @@ public sealed class SnippetEditViewModel : ObservableObject
         _clipboardImageReader = clipboardImageReader;
         _exportSnippetPackageUseCase = exportSnippetPackageUseCase;
         _importSnippetPackageUseCase = importSnippetPackageUseCase;
+        _testExecuteAction = testExecuteAction;
         _defaultRemoteInstallProjectPath = editorState.DefaultRemoteInstallProjectPath;
+        _runOffUiThread = string.Equals(
+            SynchronizationContext.Current?.GetType().Name,
+            "DispatcherSynchronizationContext",
+            StringComparison.Ordinal);
         CategoryAdbIpHints = editorState.AdbSlotIpHints ?? [];
         _cancel = cancel;
         _afterSave = afterSave;
@@ -120,6 +139,10 @@ public sealed class SnippetEditViewModel : ObservableObject
         {
             _lastFetchedWebUrl = existingNormalizedUrl;
         }
+        if (EditorPanel != ActionEditorPanel.Folder)
+        {
+            _lastNonFolderPanel = EditorPanel;
+        }
         _isSpotifyConnected = editorState.SpotifyConnection.IsConnected;
 
         _mediaCommandOptions = SnippetMediaCommandOption.ForProvider(_draft.MediaProvider);
@@ -135,10 +158,14 @@ public sealed class SnippetEditViewModel : ObservableObject
         SaveCommand = new RelayCommand(Save);
         CancelCommand = new RelayCommand(Cancel);
         DeleteCommand = new RelayCommand(Delete);
+        _testExecuteCommand = new AsyncRelayCommand(TestExecuteAsync, () => CanTestExecute);
+        TestExecuteCommand = _testExecuteCommand;
         CopySnippetCommand = new RelayCommand(CopySnippet);
         MoveSnippetCommand = new RelayCommand(MoveSnippet);
-        ExportSnippetPackageCommand = new RelayCommand(ExportSnippetPackage, () => CanExportPackage);
-        ImportSnippetPackageCommand = new RelayCommand(ImportSnippetPackage, () => CanImportPackage);
+        _exportSnippetPackageCommand = new AsyncRelayCommand(ExportSnippetPackageAsync, () => CanExportPackage && !_isPackageTransferBusy);
+        _importSnippetPackageCommand = new AsyncRelayCommand(ImportSnippetPackageAsync, () => CanImportPackage && !_isPackageTransferBusy);
+        ExportSnippetPackageCommand = _exportSnippetPackageCommand;
+        ImportSnippetPackageCommand = _importSnippetPackageCommand;
         ChooseImageCommand = new RelayCommand(ChooseImage);
         RemoveImageCommand = new RelayCommand(RemoveImage);
         PasteImageFromClipboardCommand = new RelayCommand(PasteImageFromClipboard);
@@ -170,6 +197,11 @@ public sealed class SnippetEditViewModel : ObservableObject
             _bluetoothControlAction = parsedBt.Action;
             _bluetoothTarget = parsedBt.Target;
         }
+        else if (TerminalCommandParameterRules.TryParseDefaultBrowserCommand(_draft.TerminalCommand, out var parsedBrowser, allowEmptyTarget: true))
+        {
+            _isDefaultBrowserPresetSelected = true;
+            _selectedDefaultBrowserKey = parsedBrowser.Key;
+        }
 
         if (IsRemoteInstallMode)
         {
@@ -191,7 +223,10 @@ public sealed class SnippetEditViewModel : ObservableObject
     public bool CanTransfer => IsExisting;
     public bool CanExportPackage => IsExisting && _exportSnippetPackageUseCase is not null;
     public bool CanImportPackage => _importSnippetPackageUseCase is not null;
+    public bool ShowTestExecuteButton => _testExecuteAction is not null && !IsFolderAction;
+    public bool CanTestExecute => ShowTestExecuteButton && !_isTestExecuting;
 
+    public ICommand TestExecuteCommand { get; }
     public ICommand ExportSnippetPackageCommand { get; }
     public ICommand ImportSnippetPackageCommand { get; }
 
@@ -310,6 +345,18 @@ public sealed class SnippetEditViewModel : ObservableObject
     {
         get => EditorPanel == ActionEditorPanel.Android;
         set { if (value && !IsAndroidAction) ActivateAdbConnectMode(); }
+    }
+
+    public bool IsActionSlotMode
+    {
+        get => !IsFolderAction;
+        set
+        {
+            if (value && IsFolderAction)
+            {
+                RestoreLastNonFolderActionMode();
+            }
+        }
     }
 
     public bool IsFolderAction
@@ -481,15 +528,24 @@ public sealed class SnippetEditViewModel : ObservableObject
             if (TerminalCommandParameterRules.TryParseBluetoothAudioCommand(value, out var btCmd, allowEmptyTarget: true))
             {
                 _isBluetoothPresetSelected = true;
+                _isDefaultBrowserPresetSelected = false;
                 _bluetoothControlAction = btCmd.Action;
                 _bluetoothTarget = btCmd.Target;
                 OnPropertyChanged(nameof(IsBluetoothConnectAction));
                 OnPropertyChanged(nameof(IsBluetoothDisconnectAction));
                 OnPropertyChanged(nameof(BluetoothTarget));
             }
+            else if (TerminalCommandParameterRules.TryParseDefaultBrowserCommand(value, out var browserPreset, allowEmptyTarget: true))
+            {
+                _isBluetoothPresetSelected = false;
+                _isDefaultBrowserPresetSelected = true;
+                _selectedDefaultBrowserKey = browserPreset.Key;
+                OnPropertyChanged(nameof(SelectedDefaultBrowserKey));
+            }
             else
             {
                 _isBluetoothPresetSelected = false;
+                _isDefaultBrowserPresetSelected = false;
             }
 
             NotifyActionModeTransition();
@@ -530,11 +586,42 @@ public sealed class SnippetEditViewModel : ObservableObject
         set { if (value) ActivateBluetoothMode(); }
     }
 
+    public bool IsDefaultBrowserPresetActive
+    {
+        get => ActionType == SnippetActionType.TerminalCommand
+            && (_isDefaultBrowserPresetSelected
+                || TerminalCommandParameterRules.IsDefaultBrowserCommand(TerminalCommand));
+        set { if (value) ActivateDefaultBrowserMode(); }
+    }
+
+    public IReadOnlyList<DefaultBrowserPreset> DefaultBrowserOptions =>
+        TerminalCommandParameterRules.DefaultBrowserPresets;
+
+    public string SelectedDefaultBrowserKey
+    {
+        get => _selectedDefaultBrowserKey;
+        set
+        {
+            if (string.IsNullOrWhiteSpace(value) || string.Equals(_selectedDefaultBrowserKey, value, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            _selectedDefaultBrowserKey = value;
+            OnPropertyChanged();
+            if (IsDefaultBrowserPresetActive)
+            {
+                SyncDefaultBrowserTerminalCommand();
+            }
+        }
+    }
+
     public bool IsCustomTerminalCommandActive =>
         ActionType == SnippetActionType.TerminalCommand
         && !IsTurnOffDisplayPresetActive
         && !IsAdbPairingPresetActive
-        && !IsBluetoothPresetActive;
+        && !IsBluetoothPresetActive
+        && !IsDefaultBrowserPresetActive;
 
     public bool ShowTerminalCommandEditor =>
         ActionType == SnippetActionType.TerminalCommand && ShowAdvancedTerminalSettings;
@@ -1084,9 +1171,9 @@ public sealed class SnippetEditViewModel : ObservableObject
         }
     }
 
-    private void ExportSnippetPackage()
+    private async Task ExportSnippetPackageAsync()
     {
-        if (!_snippetId.HasValue || _exportSnippetPackageUseCase is null)
+        if (!_snippetId.HasValue || _exportSnippetPackageUseCase is null || _isPackageTransferBusy)
         {
             return;
         }
@@ -1098,23 +1185,45 @@ public sealed class SnippetEditViewModel : ObservableObject
             return;
         }
 
-        var result = _exportSnippetPackageUseCase.Execute(
-            new ExportSnippetPackageRequest(_snippetId.Value, destinationPath));
-        if (!result.Succeeded)
+        var snippetId = _snippetId.Value;
+        SetPackageTransferBusy(true);
+        try
         {
-            ErrorMessage = result.ErrorMessage ?? "내보내기에 실패했습니다.";
-            return;
-        }
+            var result = await RunOffUiThreadAsync(() => _exportSnippetPackageUseCase.Execute(
+                new ExportSnippetPackageRequest(snippetId, destinationPath)));
+            if (_isDeactivated)
+            {
+                return;
+            }
 
-        ErrorMessage = string.Empty;
-        var summary = $"{SnippetTitle} (총 {result.ItemCount}개 항목)을(를) 내보냈습니다.";
-        _showStatus(summary);
-        _dialogService.ShowInformation("내보내기 완료", $"{summary}\n다른 PC의 DeckDeckDeck에서 원하는 슬롯을 열어 '파일에서 가져오기 (.zip)'를 눌러 주세요.");
+            if (!result.Succeeded)
+            {
+                ErrorMessage = result.ErrorMessage ?? "내보내기에 실패했습니다.";
+                return;
+            }
+
+            ErrorMessage = string.Empty;
+            var summary = $"{SnippetTitle} (총 {result.ItemCount}개 항목)을(를) 내보냈습니다.";
+            _showStatus(summary);
+            _dialogService.ShowInformation("내보내기 완료", $"{summary}\n다른 PC의 DeckDeckDeck에서 원하는 슬롯을 열어 '파일에서 가져오기 (.zip)'를 눌러 주세요.");
+        }
+        catch (Exception ex)
+        {
+            _loggingService?.Log($"Snippet package export failed for slot {SlotKey}.", ex);
+            if (!_isDeactivated)
+            {
+                ErrorMessage = "내보내기 중 오류가 발생했습니다.";
+            }
+        }
+        finally
+        {
+            SetPackageTransferBusy(false);
+        }
     }
 
-    private void ImportSnippetPackage()
+    private async Task ImportSnippetPackageAsync()
     {
-        if (_importSnippetPackageUseCase is null)
+        if (_importSnippetPackageUseCase is null || _isPackageTransferBusy)
         {
             return;
         }
@@ -1125,45 +1234,85 @@ public sealed class SnippetEditViewModel : ObservableObject
             return;
         }
 
-        var result = _importSnippetPackageUseCase.Execute(new ImportSnippetPackageRequest(
-            CategoryId,
-            _parentSnippetId,
-            SlotKey,
-            sourcePath,
-            OverwriteConfirmed: false));
-
-        if (result.NeedsOverwriteConfirmation)
+        SetPackageTransferBusy(true);
+        try
         {
-            var childNotice = result.ExistingTargetDescendantCount > 0
-                ? $"\n폴더 안의 하위 항목 {result.ExistingTargetDescendantCount}개도 함께 삭제됩니다."
-                : string.Empty;
-            if (!_dialogService.Confirm(
-                "스니펫/폴더 가져오기",
-                $"슬롯 {KeyText}에 이미 '{result.ExistingTargetTitle}' 항목이 있습니다.\n기존 항목을 덮어쓰고 가져올까요?{childNotice}"))
-            {
-                return;
-            }
-
-            result = _importSnippetPackageUseCase.Execute(new ImportSnippetPackageRequest(
+            var result = await RunOffUiThreadAsync(() => _importSnippetPackageUseCase.Execute(new ImportSnippetPackageRequest(
                 CategoryId,
                 _parentSnippetId,
                 SlotKey,
                 sourcePath,
-                OverwriteConfirmed: true));
-        }
+                OverwriteConfirmed: false)));
+            if (_isDeactivated)
+            {
+                return;
+            }
 
-        if (!result.Succeeded)
+            if (result.NeedsOverwriteConfirmation)
+            {
+                var childNotice = result.ExistingTargetDescendantCount > 0
+                    ? $"\n폴더 안의 하위 항목 {result.ExistingTargetDescendantCount}개도 함께 삭제됩니다."
+                    : string.Empty;
+                if (!_dialogService.Confirm(
+                    "스니펫/폴더 가져오기",
+                    $"슬롯 {KeyText}에 이미 '{result.ExistingTargetTitle}' 항목이 있습니다.\n기존 항목을 덮어쓰고 가져올까요?{childNotice}"))
+                {
+                    return;
+                }
+
+                result = await RunOffUiThreadAsync(() => _importSnippetPackageUseCase.Execute(new ImportSnippetPackageRequest(
+                    CategoryId,
+                    _parentSnippetId,
+                    SlotKey,
+                    sourcePath,
+                    OverwriteConfirmed: true)));
+                if (_isDeactivated)
+                {
+                    return;
+                }
+            }
+
+            if (!result.Succeeded)
+            {
+                ErrorMessage = result.ErrorMessage ?? "가져오기에 실패했습니다.";
+                return;
+            }
+
+            CancelWebMetadataFetch();
+            CancelRemoteInstallDeviceScan();
+            _draft.DeleteCurrentUnsavedImage();
+            ErrorMessage = string.Empty;
+            _showStatus($"{result.ImportedRoot!.Title} (총 {result.ImportedItemCount}개 항목)을(를) 가져왔습니다.");
+            _afterSave(result.ImportedRoot);
+        }
+        catch (Exception ex)
         {
-            ErrorMessage = result.ErrorMessage ?? "가져오기에 실패했습니다.";
+            _loggingService?.Log($"Snippet package import failed for slot {SlotKey}.", ex);
+            if (!_isDeactivated)
+            {
+                ErrorMessage = "가져오기 중 오류가 발생했습니다.";
+            }
+        }
+        finally
+        {
+            SetPackageTransferBusy(false);
+        }
+    }
+
+    private void SetPackageTransferBusy(bool isBusy)
+    {
+        if (_isPackageTransferBusy == isBusy)
+        {
             return;
         }
 
-        CancelWebMetadataFetch();
-        _draft.DeleteCurrentUnsavedImage();
-        ErrorMessage = string.Empty;
-        _showStatus($"{result.ImportedRoot!.Title} (총 {result.ImportedItemCount}개 항목)을(를) 가져왔습니다.");
-        _afterSave(result.ImportedRoot);
+        _isPackageTransferBusy = isBusy;
+        _exportSnippetPackageCommand.NotifyCanExecuteChanged();
+        _importSnippetPackageCommand.NotifyCanExecuteChanged();
     }
+
+    private Task<T> RunOffUiThreadAsync<T>(Func<T> work) =>
+        _runOffUiThread ? Task.Run(work) : Task.FromResult(work());
 
     private static string SanitizeFileName(string? rawName)
     {
@@ -1232,6 +1381,7 @@ public sealed class SnippetEditViewModel : ObservableObject
         SwitchActionMode(() =>
         {
             _isBluetoothPresetSelected = false;
+            _isDefaultBrowserPresetSelected = false;
             _showAdvancedTerminalSettings = false;
             _draft.ActivateTurnOffDisplay();
             if (CanApplyAutoTitle())
@@ -1251,9 +1401,46 @@ public sealed class SnippetEditViewModel : ObservableObject
         SwitchActionMode(() =>
         {
             _isBluetoothPresetSelected = true;
+            _isDefaultBrowserPresetSelected = false;
             _showAdvancedTerminalSettings = false;
             _draft.ActivateBluetoothControl(_bluetoothControlAction, _bluetoothTarget);
         });
+    }
+
+    private void ActivateDefaultBrowserMode()
+    {
+        SwitchActionMode(() =>
+        {
+            _isBluetoothPresetSelected = false;
+            _isDefaultBrowserPresetSelected = true;
+            _showAdvancedTerminalSettings = false;
+            _draft.ActivateDefaultBrowser(_selectedDefaultBrowserKey);
+            ApplyDefaultBrowserAutoCopy();
+        });
+    }
+
+    private void SyncDefaultBrowserTerminalCommand()
+    {
+        _draft.ApplyDefaultBrowserDefaults(_selectedDefaultBrowserKey);
+        ApplyDefaultBrowserAutoCopy();
+        OnPropertyChanged(nameof(TerminalCommand));
+        OnPropertyChanged(nameof(ActionType));
+        NotifyActionTypePresentationChanged();
+    }
+
+    private void ApplyDefaultBrowserAutoCopy()
+    {
+        var preset = TerminalCommandParameterRules.FindDefaultBrowserPreset(_selectedDefaultBrowserKey)
+            ?? TerminalCommandParameterRules.DefaultBrowserPresets[0];
+        if (CanApplyAutoTitle())
+        {
+            ApplyAutoTitle($"기본 브라우저 · {preset.SearchName}");
+        }
+
+        if (CanApplyAutoDescription())
+        {
+            ApplyAutoDescription($"{preset.SearchName} 이름을 클립보드에 복사하고 Windows 기본 앱 설정 창을 엽니다.");
+        }
     }
 
     private void ActivateTimerMode()
@@ -1261,6 +1448,7 @@ public sealed class SnippetEditViewModel : ObservableObject
         SwitchActionMode(() =>
         {
             _isBluetoothPresetSelected = false;
+            _isDefaultBrowserPresetSelected = false;
             _draft.ActivateTimer();
             if (CanApplyAutoTitle())
             {
@@ -1274,6 +1462,7 @@ public sealed class SnippetEditViewModel : ObservableObject
         SwitchActionMode(() =>
         {
             _isBluetoothPresetSelected = false;
+            _isDefaultBrowserPresetSelected = false;
             _showAdvancedTerminalSettings = true;
             _draft.ActivateCustomTerminalCommand();
         });
@@ -1284,6 +1473,7 @@ public sealed class SnippetEditViewModel : ObservableObject
         SwitchActionMode(() =>
         {
             _isBluetoothPresetSelected = false;
+            _isDefaultBrowserPresetSelected = false;
             _showAdvancedTerminalSettings = false;
             _draft.ActivateAdbConnect();
         });
@@ -1293,6 +1483,7 @@ public sealed class SnippetEditViewModel : ObservableObject
     {
         ClearUntouchedAutoFilledPresetCopy();
         _isBluetoothPresetSelected = false;
+        _isDefaultBrowserPresetSelected = false;
         _draft.ActivateRemoteInstall();
 
         if (!RemoteInstallPromptProject && string.IsNullOrWhiteSpace(RemoteInstallProjectPath))
@@ -1487,16 +1678,29 @@ public sealed class SnippetEditViewModel : ObservableObject
 
     private async Task RefreshRemoteInstallDevicesAsync()
     {
+        if (_isDeactivated)
+        {
+            return;
+        }
+
         if (_androidRemoteInstallGateway is null)
         {
             RemoteInstallConnectedDevicesSummary = "ADB 실행기가 준비되지 않았습니다.";
             return;
         }
 
+        var cts = ResetRemoteInstallDeviceScanCts();
+        var version = Interlocked.Increment(ref _remoteInstallDeviceScanVersion);
+
         try
         {
             RemoteInstallConnectedDevicesSummary = "ADB 기기 스캔 및 4단계 분류 중...";
-            var devices = await _androidRemoteInstallGateway.ScanConnectedDevicesAsync();
+            var devices = await _androidRemoteInstallGateway.ScanConnectedDevicesAsync(cts.Token);
+            if (_isDeactivated || version != Volatile.Read(ref _remoteInstallDeviceScanVersion))
+            {
+                return;
+            }
+
             if (devices.Count == 0)
             {
                 RemoteInstallConnectedDevicesSummary = "현재 연결된 ADB 기기가 없습니다. (1·2·3 슬롯으로 무선 ADB 연결 후 확인)";
@@ -1506,9 +1710,15 @@ public sealed class SnippetEditViewModel : ObservableObject
             RemoteInstallConnectedDevicesSummary =
                 "감지됨: " + string.Join(" / ", devices.Select(static d => $"{d.DisplaySummary} ({d.ClassificationSource})"));
         }
+        catch (OperationCanceledException)
+        {
+        }
         catch (Exception ex)
         {
-            RemoteInstallConnectedDevicesSummary = $"ADB 기기 스캔 실패: {ex.Message}";
+            if (!_isDeactivated && version == Volatile.Read(ref _remoteInstallDeviceScanVersion))
+            {
+                RemoteInstallConnectedDevicesSummary = $"ADB 기기 스캔 실패: {ex.Message}";
+            }
         }
     }
 
@@ -1663,6 +1873,8 @@ public sealed class SnippetEditViewModel : ObservableObject
         OnPropertyChanged(nameof(IsTurnOffDisplayPresetActive));
         OnPropertyChanged(nameof(IsAdbPairingPresetActive));
         OnPropertyChanged(nameof(IsBluetoothPresetActive));
+        OnPropertyChanged(nameof(IsDefaultBrowserPresetActive));
+        OnPropertyChanged(nameof(SelectedDefaultBrowserKey));
         OnPropertyChanged(nameof(IsBluetoothConnectAction));
         OnPropertyChanged(nameof(IsBluetoothDisconnectAction));
         OnPropertyChanged(nameof(BluetoothTarget));
@@ -1679,9 +1891,75 @@ public sealed class SnippetEditViewModel : ObservableObject
         OnPropertyChanged(nameof(SlotImageMode));
     }
 
+    private void RestoreLastNonFolderActionMode()
+    {
+        switch (_lastNonFolderPanel)
+        {
+            case ActionEditorPanel.OpenLaunch:
+                IsOpenLaunchAction = true;
+                break;
+            case ActionEditorPanel.Media:
+                IsMediaAction = true;
+                break;
+            case ActionEditorPanel.SystemUtility:
+                IsSystemUtilityAction = true;
+                break;
+            case ActionEditorPanel.Terminal:
+                IsTerminalAction = true;
+                break;
+            case ActionEditorPanel.Android:
+                IsAndroidAction = true;
+                break;
+            default:
+                IsPasteAction = true;
+                break;
+        }
+    }
+
+    private async Task TestExecuteAsync()
+    {
+        if (_testExecuteAction is null || _isTestExecuting || IsFolderAction)
+        {
+            return;
+        }
+
+        if (!_draft.TryBuildPreviewExecutableAction(
+            _snippetId ?? Guid.Empty,
+            SlotKey,
+            CategoryId,
+            out var action,
+            out var errorMessage) || action is null)
+        {
+            ErrorMessage = errorMessage ?? "테스트 실행할 내용을 입력해 주세요.";
+            _showStatus(ErrorMessage);
+            return;
+        }
+
+        ErrorMessage = string.Empty;
+        _isTestExecuting = true;
+        OnPropertyChanged(nameof(CanTestExecute));
+        _testExecuteCommand.NotifyCanExecuteChanged();
+        try
+        {
+            await _testExecuteAction(action);
+        }
+        finally
+        {
+            _isTestExecuting = false;
+            OnPropertyChanged(nameof(CanTestExecute));
+            _testExecuteCommand.NotifyCanExecuteChanged();
+        }
+    }
+
     private void NotifyActionTypePresentationChanged()
     {
+        if (EditorPanel != ActionEditorPanel.Folder)
+        {
+            _lastNonFolderPanel = EditorPanel;
+        }
+
         OnPropertyChanged(nameof(EditorPanel));
+        OnPropertyChanged(nameof(IsActionSlotMode));
         OnPropertyChanged(nameof(IsPasteAction));
         OnPropertyChanged(nameof(IsOpenLaunchAction));
         OnPropertyChanged(nameof(IsMediaAction));
@@ -1689,6 +1967,9 @@ public sealed class SnippetEditViewModel : ObservableObject
         OnPropertyChanged(nameof(IsTerminalAction));
         OnPropertyChanged(nameof(IsAndroidAction));
         OnPropertyChanged(nameof(IsFolderAction));
+        OnPropertyChanged(nameof(ShowTestExecuteButton));
+        OnPropertyChanged(nameof(CanTestExecute));
+        _testExecuteCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(IsPasteTextMode));
         OnPropertyChanged(nameof(IsLaunchUrlMode));
         OnPropertyChanged(nameof(IsTimerMode));
@@ -1773,7 +2054,7 @@ public sealed class SnippetEditViewModel : ObservableObject
                 return;
             }
 
-            await FetchWebPageMetadataCoreAsync(normalizedUrl, isManual: false, cts.Token);
+            await FetchWebPageMetadataCoreAsync(normalizedUrl, isManual: false, cts);
         }
         catch (OperationCanceledException)
         {
@@ -1801,7 +2082,7 @@ public sealed class SnippetEditViewModel : ObservableObject
         var cts = ResetWebMetadataCts();
         try
         {
-            await FetchWebPageMetadataCoreAsync(normalizedUrl, isManual, cts.Token);
+            await FetchWebPageMetadataCoreAsync(normalizedUrl, isManual, cts);
         }
         catch (OperationCanceledException)
         {
@@ -1811,8 +2092,9 @@ public sealed class SnippetEditViewModel : ObservableObject
     private async Task FetchWebPageMetadataCoreAsync(
         string normalizedUrl,
         bool isManual,
-        CancellationToken cancellationToken)
+        CancellationTokenSource cts)
     {
+        var cancellationToken = cts.Token;
         IsFetchingWebMetadata = true;
         WebMetadataStatusMessage = "프로필 사진과 이름을 가져오는 중...";
 
@@ -1855,8 +2137,35 @@ public sealed class SnippetEditViewModel : ObservableObject
         finally
         {
             TryDeleteTempFile(tempImagePath);
-            IsFetchingWebMetadata = false;
+            if (ReferenceEquals(Volatile.Read(ref _webMetadataCts), cts))
+            {
+                IsFetchingWebMetadata = false;
+            }
         }
+    }
+
+    public void OnDeactivated()
+    {
+        _isDeactivated = true;
+        CancelWebMetadataFetch();
+        CancelRemoteInstallDeviceScan();
+    }
+
+    private CancellationTokenSource ResetRemoteInstallDeviceScanCts()
+    {
+        var next = new CancellationTokenSource();
+        var previous = Interlocked.Exchange(ref _remoteInstallDeviceScanCts, next);
+        previous?.Cancel();
+        previous?.Dispose();
+        return next;
+    }
+
+    private void CancelRemoteInstallDeviceScan()
+    {
+        Interlocked.Increment(ref _remoteInstallDeviceScanVersion);
+        var previous = Interlocked.Exchange(ref _remoteInstallDeviceScanCts, null);
+        previous?.Cancel();
+        previous?.Dispose();
     }
 
     private CancellationTokenSource ResetWebMetadataCts()
@@ -1873,6 +2182,7 @@ public sealed class SnippetEditViewModel : ObservableObject
         var previous = Interlocked.Exchange(ref _webMetadataCts, null);
         previous?.Cancel();
         previous?.Dispose();
+        IsFetchingWebMetadata = false;
     }
 
     private static void TryDeleteTempFile(string? tempPath)

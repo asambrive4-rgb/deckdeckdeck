@@ -21,9 +21,16 @@ internal static class ProtectedSettingValueCodec
 
     public static string Unprotect(string value)
     {
+        TryUnprotect(value, out var plaintext);
+        return plaintext;
+    }
+
+    public static bool TryUnprotect(string? value, out string plaintext)
+    {
         if (string.IsNullOrEmpty(value))
         {
-            return string.Empty;
+            plaintext = string.Empty;
+            return true;
         }
 
         try
@@ -31,11 +38,13 @@ internal static class ProtectedSettingValueCodec
             var protectedBytes = Convert.FromBase64String(value);
             var plainBytes = ProtectedData.Unprotect(protectedBytes, optionalEntropy: null, DataProtectionScope.CurrentUser);
 
-            return Encoding.UTF8.GetString(plainBytes);
+            plaintext = Encoding.UTF8.GetString(plainBytes);
+            return true;
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException)
         {
-            return string.Empty;
+            plaintext = string.Empty;
+            return false;
         }
     }
 }

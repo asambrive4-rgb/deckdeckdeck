@@ -160,6 +160,89 @@ public sealed class StabilityAndModernApiUpgradesTests
         }
     }
 
+    [Fact]
+    public void WpfClipboardAdapter_CleanupStaleTempFiles_DeletesOnlyExpiredClipboardPngs()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"deck-clip-clean-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var now = new DateTime(2026, 12, 17, 12, 0, 0, DateTimeKind.Utc);
+            var staleClip = Path.Combine(tempDir, "deckdeckdeck-clip-old.png");
+            var freshClip = Path.Combine(tempDir, "deckdeckdeck-clip-new.png");
+            var unrelatedFile = Path.Combine(tempDir, "other-old.png");
+
+            File.WriteAllBytes(staleClip, [1, 2, 3]);
+            File.WriteAllBytes(freshClip, [1, 2, 3]);
+            File.WriteAllBytes(unrelatedFile, [1, 2, 3]);
+
+            File.SetLastWriteTimeUtc(staleClip, now - TimeSpan.FromHours(30));
+            File.SetLastWriteTimeUtc(freshClip, now - TimeSpan.FromHours(2));
+            File.SetLastWriteTimeUtc(unrelatedFile, now - TimeSpan.FromHours(30));
+
+            WpfClipboardAdapter.CleanupStaleTempFiles(tempDir, TimeSpan.FromHours(24), now);
+
+            Assert.False(File.Exists(staleClip));
+            Assert.True(File.Exists(freshClip));
+            Assert.True(File.Exists(unrelatedFile));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void WindowsInstalledAppCatalog_CachesWithinTtlAndRefreshesOnExpiryOrForceRefresh()
+    {
+        WindowsInstalledAppCatalog.ClearCache();
+        try
+        {
+            var now = new DateTime(2026, 12, 17, 12, 0, 0, DateTimeKind.Utc);
+            var loadCount = 0;
+
+            IReadOnlyList<InstalledAppEntry> Loader()
+            {
+                loadCount++;
+                return [new InstalledAppEntry($"App {loadCount}", $"shell:AppsFolder\\App{loadCount}", "Windows 등록 앱")];
+            }
+
+            var first = WindowsInstalledAppCatalog.GetInstalledAppsCore(false, Loader, () => now, TimeSpan.FromSeconds(60));
+            var cached = WindowsInstalledAppCatalog.GetInstalledAppsCore(false, Loader, () => now.AddSeconds(30), TimeSpan.FromSeconds(60));
+            var forced = WindowsInstalledAppCatalog.GetInstalledAppsCore(true, Loader, () => now.AddSeconds(35), TimeSpan.FromSeconds(60));
+            var expired = WindowsInstalledAppCatalog.GetInstalledAppsCore(false, Loader, () => now.AddSeconds(100), TimeSpan.FromSeconds(60));
+
+            Assert.Equal("App 1", first[0].DisplayName);
+            Assert.Equal("App 1", cached[0].DisplayName);
+            Assert.Equal("App 2", forced[0].DisplayName);
+            Assert.Equal("App 3", expired[0].DisplayName);
+            Assert.Equal(3, loadCount);
+        }
+        finally
+        {
+            WindowsInstalledAppCatalog.ClearCache();
+        }
+    }
+
+    [Fact]
+    public async Task SystemMediaActionGatewayAdapter_TryExecuteAsync_InvokesDelegateWithoutBlocking()
+    {
+        SnippetMediaCommand? executed = null;
+        var adapter = new SystemMediaActionGatewayAdapter(cmd =>
+        {
+            executed = cmd;
+            return true;
+        });
+
+        var result = await adapter.TryExecuteAsync(SnippetMediaCommand.NextTrack);
+
+        Assert.True(result);
+        Assert.Equal(SnippetMediaCommand.NextTrack, executed);
+    }
+
     private sealed class FakeClipboardAdapter(Action<string> onSetText, Action<IDataObject> onSetDataObject)
         : IClipboardAdapter
     {

@@ -279,7 +279,7 @@ public sealed class WindowsBluetoothDeviceControlGateway : IBluetoothDeviceContr
         }
 
         // 2단계 (폴백): Intel SST 등으로 KS 미지원/미응답 시 안전한 BluetoothSetServiceState 수행
-        var serviceResult = TryEnableAudioServicesWithFallback(address, ct);
+        var serviceResult = await TryEnableAudioServicesWithFallbackAsync(address, ct);
         var serviceAccepted = serviceResult is ErrorSuccess or ErrorAlreadyExists;
         if (!serviceAccepted)
         {
@@ -384,14 +384,14 @@ public sealed class WindowsBluetoothDeviceControlGateway : IBluetoothDeviceContr
             "연결 해제를 확인하지 못했습니다 — 기기가 여전히 연결 상태입니다");
     }
 
-    private uint TryEnableAudioServicesWithFallback(ulong address, CancellationToken ct)
+    private async Task<uint> TryEnableAudioServicesWithFallbackAsync(ulong address, CancellationToken ct)
     {
         var installedServices = _getInstalledServices(address);
         var wasAudioSinkInstalled = installedServices.Contains(AudioSinkServiceClassGuid);
         if (wasAudioSinkInstalled)
         {
             _setServiceState(address, AudioSinkServiceClassGuid, false);
-            WaitSynchronously(ServiceResetSettleDelay, ct);
+            await _delayAsync(ServiceResetSettleDelay, ct);
         }
 
         var result = _setServiceState(address, AudioSinkServiceClassGuid, true);
@@ -399,7 +399,7 @@ public sealed class WindowsBluetoothDeviceControlGateway : IBluetoothDeviceContr
         {
             // Fast-path enable 실패 시 0 -> 1 전환을 안전 지연과 함께 1회 재시도
             _setServiceState(address, AudioSinkServiceClassGuid, false);
-            WaitSynchronously(ServiceResetSettleDelay, ct);
+            await _delayAsync(ServiceResetSettleDelay, ct);
             result = _setServiceState(address, AudioSinkServiceClassGuid, true);
         }
 
@@ -409,12 +409,6 @@ public sealed class WindowsBluetoothDeviceControlGateway : IBluetoothDeviceContr
         }
 
         return result;
-    }
-
-    private void WaitSynchronously(TimeSpan delay, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        _delayAsync(delay, ct).GetAwaiter().GetResult();
     }
 
     private async Task<bool> WaitForStateAsync(
