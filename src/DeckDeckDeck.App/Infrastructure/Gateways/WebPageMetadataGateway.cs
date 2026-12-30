@@ -14,6 +14,9 @@ public sealed class WebPageMetadataGateway : IWebPageMetadataGateway
 {
     private const int MaxHtmlBytes = 512 * 1024;
     private const int MaxImageBytes = 5 * 1024 * 1024;
+    private const string TempAvatarFilePrefix = "web-avatar-";
+    private static readonly TimeSpan StaleTempFileMaxAge = TimeSpan.FromHours(24);
+    private static int _staleSweepTriggered;
 
     private static readonly HttpClient SharedHttpClient = CreateDefaultHttpClient();
 
@@ -234,7 +237,8 @@ public sealed class WebPageMetadataGateway : IWebPageMetadataGateway
             }
 
             Directory.CreateDirectory(_storagePaths.TempPath);
-            var tempPath = Path.Combine(_storagePaths.TempPath, $"web-avatar-{Guid.NewGuid():N}.png");
+            SweepStaleTempFilesOnce(_storagePaths.TempPath);
+            var tempPath = Path.Combine(_storagePaths.TempPath, $"{TempAvatarFilePrefix}{Guid.NewGuid():N}.png");
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(frame));
             using var output = File.Create(tempPath);
@@ -244,6 +248,44 @@ public sealed class WebPageMetadataGateway : IWebPageMetadataGateway
         catch
         {
             return null;
+        }
+    }
+
+    private static void SweepStaleTempFilesOnce(string tempDirectory)
+    {
+        if (Interlocked.Exchange(ref _staleSweepTriggered, 1) != 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(() => CleanupStaleTempFiles(tempDirectory, StaleTempFileMaxAge, DateTime.UtcNow));
+    }
+
+    internal static void CleanupStaleTempFiles(string directory, TimeSpan maxAge, DateTime utcNow)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var filePath in Directory.EnumerateFiles(directory, $"{TempAvatarFilePrefix}*.png"))
+            {
+                try
+                {
+                    if (utcNow - File.GetLastWriteTimeUtc(filePath) >= maxAge)
+                    {
+                        File.Delete(filePath);
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch
+        {
         }
     }
 

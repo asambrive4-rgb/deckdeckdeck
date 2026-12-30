@@ -1,4 +1,5 @@
-// 역할: 슬롯 동작 및 다이렉트 핫키 실행을 단일 진입점에서 조율하고 세션, 중복 실행 방지, 오류 처리 및 로깅을 통합 관리합니다.
+// 역할: 슬롯 동작 및 다이렉트 핫키 실행을 단일 진입점에서 조율하고, 클립보드 레인과 독립 액션 레인을 분리해 중복 연타 방지·병렬 실행·오류 로깅을 통합 관리합니다.
+using System.Collections.Concurrent;
 using DeckDeckDeck.App.Models;
 using DeckDeckDeck.App.UseCases;
 using DeckDeckDeck.App.UseCases.Ports;
@@ -10,6 +11,7 @@ internal sealed class ActionExecutionCoordinator
 {
     private const int NotExecuting = 0;
     private const int Executing = 1;
+    internal const string AlreadyRunningStatusMessage = "이미 실행 중인 작업이 있습니다.";
 
     private readonly MainViewModelCallbacks _callbacks;
     private readonly ExecuteSnippetActionUseCase _executeSnippetActionUseCase;
@@ -18,7 +20,8 @@ internal sealed class ActionExecutionCoordinator
     private readonly PrepareSnippetActionUseCase _prepareSnippetActionUseCase;
     private readonly Action<string> _showStatus;
     private readonly ResolveExecutableHotkeyActionUseCase? _resolveExecutableHotkeyActionUseCase;
-    private int _isExecuting;
+    private readonly ConcurrentDictionary<Guid, byte> _runningActionIds = new();
+    private int _isClipboardLaneExecuting;
 
     public ActionExecutionCoordinator(
         ILoadSettingsUseCase loadSettingsUseCase,
@@ -49,11 +52,31 @@ internal sealed class ActionExecutionCoordinator
     public async Task ExecuteAsync(ExecutableAction action)
     {
         var completePasteSelection = _callbacks.CreatePasteSelectionCompletion();
-        if (Interlocked.CompareExchange(ref _isExecuting, Executing, NotExecuting) != NotExecuting)
+        var usesClipboardLane = UsesClipboardLane(action);
+        var acquiredClipboardLane = false;
+        var acquiredActionId = false;
+
+        if (usesClipboardLane)
         {
-            completePasteSelection();
-            _showStatus("Action is already running.");
-            return;
+            if (Interlocked.CompareExchange(ref _isClipboardLaneExecuting, Executing, NotExecuting) != NotExecuting)
+            {
+                completePasteSelection();
+                _showStatus(AlreadyRunningStatusMessage);
+                return;
+            }
+
+            acquiredClipboardLane = true;
+        }
+        else if (action.Id != Guid.Empty)
+        {
+            if (!_runningActionIds.TryAdd(action.Id, 0))
+            {
+                completePasteSelection();
+                _showStatus(AlreadyRunningStatusMessage);
+                return;
+            }
+
+            acquiredActionId = true;
         }
 
         var completedPasteSelection = 0;
@@ -107,10 +130,22 @@ internal sealed class ActionExecutionCoordinator
             }
             finally
             {
-                Interlocked.Exchange(ref _isExecuting, NotExecuting);
+                if (acquiredClipboardLane)
+                {
+                    Interlocked.Exchange(ref _isClipboardLaneExecuting, NotExecuting);
+                }
+
+                if (acquiredActionId)
+                {
+                    _runningActionIds.TryRemove(action.Id, out _);
+                }
             }
         }
     }
+
+    private static bool UsesClipboardLane(ExecutableAction action) =>
+        action.ActionType == SnippetActionType.PasteText
+        || (action.ActionType == SnippetActionType.LaunchFile && action.FileActionMode == FileActionMode.Paste);
 
     private void LogSnippetActionResult(ExecuteSnippetActionResult result)
     {

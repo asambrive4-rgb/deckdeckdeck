@@ -1,0 +1,61 @@
+<UserControl x:Class="DeckDeckDeck.App.Views.SnippetEditPanels.SnippetEditPastePanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
+    </UserControl.Resources>
+
+    <!-- 1. 붙여넣기 (문구 붙여넣기 / 파일 붙여넣기) -->
+    <StackPanel Style="{StaticResource Deck.FieldGroupStyle}">
+        <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                   Text="붙여넣기 유형" />
+        <UniformGrid Columns="2" Margin="-3,0,-3,10">
+            <RadioButton Content="문구 붙여넣기"
+                         GroupName="SnippetPasteSubMode"
+                         IsChecked="{Binding IsPasteTextMode, Mode=TwoWay}"
+                         Style="{StaticResource Deck.SubModeToggleStyle}" />
+            <RadioButton Content="파일 붙여넣기"
+                         GroupName="SnippetPasteSubMode"
+                         IsChecked="{Binding IsFilePasteMode, Mode=TwoWay}"
+                         Style="{StaticResource Deck.SubModeToggleStyle}" />
+        </UniformGrid>
+
+        <StackPanel Visibility="{Binding IsPasteTextMode, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                       Text="붙여넣을 문구" />
+            <TextBox MinHeight="90"
+                     MaxHeight="260"
+                     AcceptsReturn="True"
+                     AcceptsTab="True"
+                     Style="{StaticResource Deck.TextBoxStyle}"
+                     Text="{Binding Content, UpdateSourceTrigger=PropertyChanged}"
+                     TextWrapping="Wrap"
+                     VerticalScrollBarVisibility="Auto" />
+            <TextBlock Margin="0,12,0,6"
+                       Style="{StaticResource Deck.FieldLabelTextStyle}"
+                       Text="붙여넣기 방식" />
+            <ComboBox ItemsSource="{Binding PasteShortcutModeOptions}"
+                      SelectedValue="{Binding PasteShortcutMode, Mode=TwoWay}"
+                      SelectedValuePath="Mode"
+                      DisplayMemberPath="Label"
+                      Style="{StaticResource Deck.ComboBoxStyle}" />
+        </StackPanel>
+
+        <StackPanel Visibility="{Binding IsFilePasteMode, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                       Text="{Binding FilePathLabel}" />
+            <TextBox Style="{StaticResource Deck.TextBoxStyle}"
+                     Text="{Binding LaunchPath, UpdateSourceTrigger=PropertyChanged}" />
+            <WrapPanel Margin="0,8,0,-6">
+                <Button Margin="0,0,8,6"
+                        Command="{Binding ChooseLaunchFileCommand}"
+                        Style="{StaticResource Deck.ImageActionButtonStyle}"
+                        Content="{Binding FilePickerButtonText}" />
+            </WrapPanel>
+            <TextBlock Margin="0,8,0,0"
+                       Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                       Text="직전에 사용하던 탐색기 또는 파일 붙여넣기를 지원하는 앱에 전달합니다."
+                       TextWrapping="Wrap" />
+        </StackPanel>
+    </StackPanel>
+</UserControl>

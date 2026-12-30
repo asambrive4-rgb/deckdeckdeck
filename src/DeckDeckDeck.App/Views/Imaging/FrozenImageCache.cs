@@ -1,4 +1,4 @@
-// 역할: 화면에 자주 표시되는 이미지들을 메모리에 고정(Freeze)하여 여러 곳에서 끊김 없이 빠르게 공유하도록 돕는 캐시입니다.
+// 역할: 화면에 자주 표시되는 이미지들을 메모리에 고정(Freeze)하고 최근 사용 기준(LRU)으로 관리하여 끊김 없이 빠르게 공유하도록 돕는 캐시입니다.
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
@@ -16,12 +16,12 @@ namespace DeckDeckDeck.App.Views.Imaging;
 public static class FrozenImageCache
 {
     private const int MaxCachedImages = 128;
-    private static readonly ConcurrentDictionary<CacheKey, Lazy<ImageSource?>> Cache = new();
+    private static readonly ConcurrentDictionary<CacheKey, CacheEntry> Cache = new();
     private static readonly ConcurrentDictionary<string, PathProbe> PathProbeCache =
         new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ConcurrentQueue<CacheKey> InsertionOrder = new();
     private static readonly TimeSpan PathProbeCacheDuration = TimeSpan.FromSeconds(2);
-    private static int _approximateCacheCount;
+    private static long _accessSequence;
+    private static int _trimInProgress;
 
     public static ImageSource? GetOrLoad(string? path, int decodePixelWidth)
     {
@@ -176,53 +176,109 @@ public static class FrozenImageCache
 
     private static ImageSource? GetOrLoadImage(CacheKey key)
     {
-        var lazyImage = Cache.GetOrAdd(
+        var entry = Cache.GetOrAdd(
             key,
-            static cacheKey =>
-            {
-                Interlocked.Increment(ref _approximateCacheCount);
-                InsertionOrder.Enqueue(cacheKey);
-                return new Lazy<ImageSource?>(
+            static cacheKey => new CacheEntry(
+                new Lazy<ImageSource?>(
                     () => LoadImage(cacheKey),
-                    LazyThreadSafetyMode.ExecutionAndPublication);
-            });
+                    LazyThreadSafetyMode.ExecutionAndPublication),
+                Interlocked.Increment(ref _accessSequence)));
 
+        entry.Touch(Interlocked.Increment(ref _accessSequence));
         TrimIfNeeded();
 
         ImageSource? image;
         try
         {
-            image = lazyImage.Value;
+            image = entry.ImageLoader.Value;
         }
         catch
         {
             Cache.TryRemove(key, out _);
-            Interlocked.Decrement(ref _approximateCacheCount);
             return null;
         }
 
         // Failed decode: drop so a later attempt can retry after file appears/repairs.
-        if (image is null && Cache.TryRemove(key, out _)) Interlocked.Decrement(ref _approximateCacheCount);
+        if (image is null)
+        {
+            Cache.TryRemove(key, out _);
+        }
 
         return image;
     }
 
     private static void TrimIfNeeded()
     {
-        while (Volatile.Read(ref _approximateCacheCount) > MaxCachedImages
-            && InsertionOrder.TryDequeue(out var oldest))
+        if (Cache.Count <= MaxCachedImages && PathProbeCache.Count <= MaxCachedImages * 4)
         {
-            if (Cache.TryRemove(oldest, out _))
-            {
-                Interlocked.Decrement(ref _approximateCacheCount);
-            }
+            return;
         }
 
-        // Path probes are tiny; still bound growth after long sessions.
-        if (PathProbeCache.Count > MaxCachedImages * 4)
+        if (Interlocked.CompareExchange(ref _trimInProgress, 1, 0) != 0)
         {
-            PathProbeCache.Clear();
+            return;
         }
+
+        try
+        {
+            // LRU 퇴거: 가장 오래 접근되지 않은 항목부터 제거해 자주 쓰는 홈/메인 슬롯 아이콘을 유지한다.
+            var excess = Cache.Count - MaxCachedImages;
+            if (excess > 0)
+            {
+                var victims = Cache
+                    .OrderBy(static pair => pair.Value.LastAccessOrder)
+                    .Take(excess)
+                    .Select(static pair => pair.Key)
+                    .ToList();
+
+                foreach (var victim in victims)
+                {
+                    Cache.TryRemove(victim, out _);
+                }
+            }
+
+            // PathProbeCache는 전체 삭제 대신 만료된 항목만 우선 정리해 일시적 I/O 스파이크를 방지한다.
+            if (PathProbeCache.Count > MaxCachedImages * 4)
+            {
+                var now = Stopwatch.GetTimestamp();
+                foreach (var pair in PathProbeCache)
+                {
+                    if (!IsFresh(pair.Value.ObservedAtTimestamp, now))
+                    {
+                        PathProbeCache.TryRemove(pair.Key, out _);
+                    }
+                }
+
+                if (PathProbeCache.Count > MaxCachedImages * 4)
+                {
+                    var oldestProbes = PathProbeCache
+                        .OrderBy(static pair => pair.Value.ObservedAtTimestamp)
+                        .Take(PathProbeCache.Count - MaxCachedImages * 2)
+                        .Select(static pair => pair.Key)
+                        .ToList();
+
+                    foreach (var probeKey in oldestProbes)
+                    {
+                        PathProbeCache.TryRemove(probeKey, out _);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _trimInProgress, 0);
+        }
+    }
+
+    private sealed class CacheEntry(Lazy<ImageSource?> imageLoader, long initialAccessOrder)
+    {
+        private long _lastAccessOrder = initialAccessOrder;
+
+        public Lazy<ImageSource?> ImageLoader { get; } = imageLoader;
+
+        public long LastAccessOrder => Volatile.Read(ref _lastAccessOrder);
+
+        public void Touch(long accessOrder) => Volatile.Write(ref _lastAccessOrder, accessOrder);
     }
 
     private readonly record struct CacheKey(string Path, int DecodePixelWidth, long LastWriteTicks);

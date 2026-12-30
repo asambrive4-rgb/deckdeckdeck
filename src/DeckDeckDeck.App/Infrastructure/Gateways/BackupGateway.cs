@@ -1,4 +1,4 @@
-// 역할: 프로그램의 모든 설정과 슬롯 데이터를 압축 파일로 백업하거나 이전 백업에서 복원합니다.
+// 역할: 프로그램의 모든 설정과 슬롯 데이터를 공유 잠금 보호 아래 압축 파일로 안전하게 백업하거나 이전 백업에서 복원합니다.
 using DeckDeckDeck.App.Data;
 using DeckDeckDeck.App.Infrastructure.Gateways;
 using DeckDeckDeck.App.Infrastructure.Persistence;
@@ -22,6 +22,7 @@ public sealed class BackupGateway : IBackupGateway
     private readonly Func<DateTimeOffset> _getNow;
     private readonly FileLogger? _loggingService;
     private readonly SettingsRepository _settingsService;
+    private readonly object _backupRestoreLock = new();
 
     public BackupGateway(
         AppStoragePaths fileStorageService,
@@ -44,18 +45,32 @@ public sealed class BackupGateway : IBackupGateway
             return BackupResult.Skip();
         }
 
-        return CreateBackup(
-            settings.BackupFolderPath,
-            "auto",
-            Math.Max(1, settings.AutoBackupRetentionCount));
+        lock (_backupRestoreLock)
+        {
+            return CreateBackup(
+                settings.BackupFolderPath,
+                "auto",
+                Math.Max(1, settings.AutoBackupRetentionCount));
+        }
     }
 
     public BackupResult CreateManualBackup(string backupFolderPath)
     {
-        return CreateBackup(backupFolderPath, "manual", retentionCount: null);
+        lock (_backupRestoreLock)
+        {
+            return CreateBackup(backupFolderPath, "manual", retentionCount: null);
+        }
     }
 
     public RestoreBackupResult RestoreBackup(string backupZipPath)
+    {
+        lock (_backupRestoreLock)
+        {
+            return RestoreBackupCore(backupZipPath);
+        }
+    }
+
+    private RestoreBackupResult RestoreBackupCore(string backupZipPath)
     {
         var backupZipValidationError = ValidateBackupZipPath(backupZipPath, out var backupZipFullPath);
         if (backupZipValidationError is not null)

@@ -1,8 +1,9 @@
-// 역할: 윈도우 운영체제에 전역 단축키를 등록하고 키 입력 이벤트를 감지하여 전달합니다.
+// 역할: 윈도우 전역 저수준 키보드 훅으로 직접 실행 단축키를 감지하고, 세션 전환 복구 및 비동기 이벤트 전달로 키 고착과 훅 해제를 방지합니다.
 using System.Runtime.InteropServices;
 using DeckDeckDeck.App.Models;
 using DeckDeckDeck.App.Native;
 using DeckDeckDeck.App.UseCases;
+using Microsoft.Win32;
 
 namespace DeckDeckDeck.App.Infrastructure.Platform;
 
@@ -10,28 +11,32 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
 {
     private readonly Func<int, bool> _isKeyDown;
     private readonly Func<HotkeyGesture, bool> _shouldPassThrough;
+    private readonly Action<Action> _dispatchEvent;
     private readonly object _syncRoot = new();
     private Dictionary<HotkeyGesture, Guid> _hotkeysByGesture = new();
     private HashSet<HotkeyGesture> _pressedGestures = [];
     private User32.LowLevelKeyboardProc? _keyboardHookCallback;
     private IntPtr _keyboardHookHandle;
+    private bool _systemEventsSubscribed;
 
     public DirectHotkeyRegistrar(ShouldPassThroughDirectHotkeyUseCase shouldPassThroughUseCase)
-        : this(IsKeyDown, shouldPassThroughUseCase.Execute)
+        : this(IsKeyDown, shouldPassThroughUseCase.Execute, CreateDefaultDispatcher())
     {
     }
 
     internal DirectHotkeyRegistrar(Func<int, bool> isKeyDown)
-        : this(isKeyDown, _ => false)
+        : this(isKeyDown, _ => false, static action => action())
     {
     }
 
     internal DirectHotkeyRegistrar(
         Func<int, bool> isKeyDown,
-        Func<HotkeyGesture, bool> shouldPassThrough)
+        Func<HotkeyGesture, bool> shouldPassThrough,
+        Action<Action>? dispatchEvent = null)
     {
         _isKeyDown = isKeyDown;
         _shouldPassThrough = shouldPassThrough;
+        _dispatchEvent = dispatchEvent ?? (static action => action());
     }
 
     public event EventHandler<DirectHotkeyPressedEventArgs>? DirectHotkeyPressed;
@@ -46,10 +51,7 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
             _isSuspended = value;
             if (value)
             {
-                lock (_syncRoot)
-                {
-                    _pressedGestures.Clear();
-                }
+                ResetTransientKeyState();
             }
         }
     }
@@ -70,6 +72,7 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
 
         if (_keyboardHookHandle != IntPtr.Zero)
         {
+            SubscribeSystemEvents();
             return [];
         }
 
@@ -80,10 +83,8 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
 
     public void Stop()
     {
-        lock (_syncRoot)
-        {
-            _pressedGestures.Clear();
-        }
+        UnsubscribeSystemEvents();
+        ResetTransientKeyState();
 
         if (_keyboardHookHandle != IntPtr.Zero)
         {
@@ -108,6 +109,7 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
 
     public void Dispose()
     {
+        UnsubscribeSystemEvents();
         lock (_syncRoot)
         {
             _hotkeysByGesture.Clear();
@@ -121,6 +123,14 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
         }
 
         _keyboardHookCallback = null;
+    }
+
+    internal void ResetTransientKeyState()
+    {
+        lock (_syncRoot)
+        {
+            _pressedGestures.Clear();
+        }
     }
 
     internal bool HandleKeyboardEventForTest(int message, uint virtualKey)
@@ -141,6 +151,67 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
         }
 
         return false;
+    }
+
+    private void SubscribeSystemEvents()
+    {
+        if (_systemEventsSubscribed)
+        {
+            return;
+        }
+
+        try
+        {
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            _systemEventsSubscribed = true;
+        }
+        catch
+        {
+            // 시스템 이벤트 구독 실패는 기본 키보드 훅 동작을 막지 않는다.
+        }
+    }
+
+    private void UnsubscribeSystemEvents()
+    {
+        if (!_systemEventsSubscribed)
+        {
+            return;
+        }
+
+        try
+        {
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _systemEventsSubscribed = false;
+        }
+    }
+
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e) => ResetTransientKeyState();
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode is PowerModes.Suspend or PowerModes.Resume)
+        {
+            ResetTransientKeyState();
+        }
+    }
+
+    private static Action<Action> CreateDefaultDispatcher()
+    {
+        var syncContext = SynchronizationContext.Current;
+        if (syncContext is not null)
+        {
+            return action => syncContext.Post(static state => ((Action)state!)(), action);
+        }
+
+        return static action => ThreadPool.QueueUserWorkItem(static state => ((Action)state!)(), action);
     }
 
     private IntPtr KeyboardHookProc(int nCode, IntPtr wParam, IntPtr lParam)
@@ -217,7 +288,8 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
 
         if (shouldRaise)
         {
-            DirectHotkeyPressed?.Invoke(this, new DirectHotkeyPressedEventArgs(hotkeyActionId));
+            var args = new DirectHotkeyPressedEventArgs(hotkeyActionId);
+            _dispatchEvent(() => DirectHotkeyPressed?.Invoke(this, args));
         }
 
         return true;
@@ -238,6 +310,7 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
     private bool ProcessKeyUp(uint virtualKey)
     {
         var shouldBlock = false;
+        var releasedModifier = ToModifierFlag(virtualKey);
         lock (_syncRoot)
         {
             var releasedGestures = _pressedGestures
@@ -249,10 +322,25 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
                 _pressedGestures.Remove(gesture);
                 shouldBlock = true;
             }
+
+            // 조합키의 보조키(Ctrl/Shift/Alt/Win)가 먼저 올라온 경우 누락된 KeyUp 고착을 방지한다.
+            if (releasedModifier != HotkeyModifiers.None)
+            {
+                _pressedGestures.RemoveWhere(gesture => (gesture.Modifiers & releasedModifier) != 0);
+            }
         }
 
         return shouldBlock;
     }
+
+    private static HotkeyModifiers ToModifierFlag(uint virtualKey) => virtualKey switch
+    {
+        Win32Constants.VkControl or Win32Constants.VkLControl or Win32Constants.VkRControl => HotkeyModifiers.Control,
+        Win32Constants.VkShift or Win32Constants.VkLShift or Win32Constants.VkRShift => HotkeyModifiers.Shift,
+        Win32Constants.VkMenu or Win32Constants.VkLMenu or Win32Constants.VkRMenu => HotkeyModifiers.Alt,
+        Win32Constants.VkLWin or Win32Constants.VkRWin => HotkeyModifiers.Windows,
+        _ => HotkeyModifiers.None
+    };
 
     private HotkeyModifiers GetCurrentModifiers()
     {

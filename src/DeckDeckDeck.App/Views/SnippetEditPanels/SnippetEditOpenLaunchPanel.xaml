@@ -1,0 +1,63 @@
+<UserControl x:Class="DeckDeckDeck.App.Views.SnippetEditPanels.SnippetEditOpenLaunchPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
+    </UserControl.Resources>
+
+    <!-- 2. 열기 · 실행 (파일·폴더·앱 / 웹 주소 URL) -->
+    <StackPanel Style="{StaticResource Deck.FieldGroupStyle}">
+        <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                   Text="실행 대상" />
+        <UniformGrid Columns="2" Margin="-3,0,-3,10">
+            <RadioButton Content="파일 · 폴더 · 앱"
+                         GroupName="SnippetOpenLaunchSubMode"
+                         IsChecked="{Binding IsFileLaunchMode, Mode=TwoWay}"
+                         Style="{StaticResource Deck.SubModeToggleStyle}" />
+            <RadioButton Content="웹 주소 (URL)"
+                         GroupName="SnippetOpenLaunchSubMode"
+                         IsChecked="{Binding IsLaunchUrlMode, Mode=TwoWay}"
+                         Style="{StaticResource Deck.SubModeToggleStyle}" />
+        </UniformGrid>
+
+        <StackPanel Visibility="{Binding IsFileLaunchMode, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                       Text="{Binding FilePathLabel}" />
+            <TextBox Style="{StaticResource Deck.TextBoxStyle}"
+                     Text="{Binding LaunchPath, UpdateSourceTrigger=PropertyChanged}" />
+            <WrapPanel Margin="0,8,0,-6">
+                <Button Margin="0,0,8,6"
+                        Command="{Binding ChooseLaunchFileCommand}"
+                        Style="{StaticResource Deck.ImageActionButtonStyle}"
+                        Content="{Binding FilePickerButtonText}" />
+                <Button Margin="0,0,8,6"
+                        Command="{Binding ChooseLaunchFolderCommand}"
+                        Style="{StaticResource Deck.ImageActionButtonStyle}"
+                        Content="폴더 선택" />
+                <Button Margin="0,0,8,6"
+                        Command="{Binding ChooseInstalledAppCommand}"
+                        Style="{StaticResource Deck.ImageActionButtonStyle}"
+                        Content="설치된 앱 선택" />
+            </WrapPanel>
+        </StackPanel>
+
+        <StackPanel Visibility="{Binding IsLaunchUrlMode, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                       Text="열 웹페이지 주소" />
+            <TextBox Style="{StaticResource Deck.TextBoxStyle}"
+                     Text="{Binding LaunchUrl, UpdateSourceTrigger=PropertyChanged}" />
+            <WrapPanel Margin="0,8,0,-4">
+                <Button Margin="0,0,8,4"
+                        Command="{Binding FetchWebPageMetadataCommand}"
+                        Style="{StaticResource Deck.ImageActionButtonStyle}"
+                        Content="{Binding FetchWebMetadataButtonText}" />
+            </WrapPanel>
+            <TextBlock Margin="0,4,0,0"
+                       FontSize="11.5"
+                       Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                       Text="{Binding WebMetadataStatusMessage}"
+                       TextWrapping="Wrap"
+                       Visibility="{Binding HasWebMetadataStatusMessage, Converter={StaticResource BooleanToVisibilityConverter}}" />
+        </StackPanel>
+    </StackPanel>
+</UserControl>

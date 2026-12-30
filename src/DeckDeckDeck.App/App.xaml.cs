@@ -28,6 +28,7 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        FileLogger.EnableAsyncBackgroundQueue();
         var logger = new FileLogger(new AppStoragePaths());
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
@@ -104,6 +105,7 @@ public partial class App : Application
         _appIconProvider = null;
         _startupTiming?.FlushAsync(new FileLogger(new AppStoragePaths()));
         _startupTiming = null;
+        FileLogger.FlushPending(TimeSpan.FromSeconds(2));
         base.OnExit(e);
     }
 

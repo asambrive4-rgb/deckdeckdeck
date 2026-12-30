@@ -1,0 +1,10 @@
+<UserControl x:Class="DeckDeckDeck.App.Views.SnippetEditPanels.SnippetEditTerminalPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- 5. 터미널 안내 문구 -->
+    <TextBlock Margin="0,0,0,4"
+               Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+               FontSize="12"
+               Text="cmd 또는 PowerShell에서 실행할 명령을 직접 입력합니다."
+               TextWrapping="Wrap" />
+</UserControl>

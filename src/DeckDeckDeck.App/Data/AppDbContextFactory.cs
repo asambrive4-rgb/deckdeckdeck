@@ -62,13 +62,56 @@ public sealed class AppDbContextFactory
         return new AppDbContext(_options);
     }
 
+    private const int CurrentSchemaVersion = 1;
+
     public void EnsureCreated()
     {
         using var dbContext = Create();
         dbContext.Database.EnsureCreated();
         ConfigureDatabasePragmas(dbContext);
+        if (IsSchemaUpToDate(dbContext))
+        {
+            return;
+        }
+
         EnsureSnippetColumns(dbContext);
         EnsureHotkeyActionsTable(dbContext);
+        SetSchemaVersion(dbContext, CurrentSchemaVersion);
+    }
+
+    private static bool IsSchemaUpToDate(AppDbContext dbContext)
+    {
+        dbContext.Database.OpenConnection();
+        try
+        {
+            using var command = dbContext.Database.GetDbConnection().CreateCommand();
+            command.CommandText = "PRAGMA user_version;";
+            var result = command.ExecuteScalar();
+            return result is not null && Convert.ToInt32(result) >= CurrentSchemaVersion;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            dbContext.Database.CloseConnection();
+        }
+    }
+
+    private static void SetSchemaVersion(AppDbContext dbContext, int version)
+    {
+        dbContext.Database.OpenConnection();
+        try
+        {
+            using var command = dbContext.Database.GetDbConnection().CreateCommand();
+            command.CommandText = $"PRAGMA user_version = {version};";
+            command.ExecuteNonQuery();
+        }
+        finally
+        {
+            dbContext.Database.CloseConnection();
+        }
     }
 
     private static void ConfigureDatabasePragmas(AppDbContext dbContext)

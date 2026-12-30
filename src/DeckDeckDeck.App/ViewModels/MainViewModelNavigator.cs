@@ -335,17 +335,18 @@ internal sealed class MainViewModelNavigator
                     categoryId,
                     sourceSlotKey,
                     targetSlotKey,
-                    OverwriteConfirmed: false,
+                    SlotConflictResolution.None,
                     ParentSnippetId: parentSnippetId));
 
             if (result.NeedsOverwriteConfirmation)
             {
                 var childNotice = result.ExistingTargetDescendantCount > 0
-                    ? $"\n폴더 안의 하위 항목 {result.ExistingTargetDescendantCount}개도 함께 삭제됩니다."
+                    ? $"\n(덮어쓰기를 선택하면 폴더 안의 하위 항목 {result.ExistingTargetDescendantCount}개도 함께 삭제됩니다.)"
                     : string.Empty;
-                if (!_dependencies.DialogAdapter.Confirm(
+                var choice = _dependencies.DialogAdapter.ConfirmSnippetSlotConflict(
                     "실행 항목 이동",
-                    $"슬롯 {targetSlotKey.GetDisplayText()}에 이미 '{result.ExistingTargetName}' 실행 항목이 있습니다.\n기존 실행 항목을 덮어쓸까요?{childNotice}"))
+                    $"슬롯 {targetSlotKey.GetDisplayText()}에 이미 '{result.ExistingTargetName}' 실행 항목이 있습니다.\n두 항목의 위치를 교체할까요, 아니면 기존 항목을 덮어쓸까요?{childNotice}");
+                if (choice == SlotConflictResolution.None)
                 {
                     return;
                 }
@@ -355,7 +356,7 @@ internal sealed class MainViewModelNavigator
                         categoryId,
                         sourceSlotKey,
                         targetSlotKey,
-                        OverwriteConfirmed: true,
+                        choice,
                         ParentSnippetId: parentSnippetId));
             }
 
@@ -372,7 +373,9 @@ internal sealed class MainViewModelNavigator
 
             InvalidateCategoryCache();
             OpenContainerById(categoryId, parentSnippetId);
-            _showStatus($"슬롯 {targetSlotKey.GetDisplayText()}로 실행 항목을 이동했습니다.");
+            _showStatus(result.WasSwapped
+                ? $"슬롯 {sourceSlotKey.GetDisplayText()}와 {targetSlotKey.GetDisplayText()}의 실행 항목을 교체했습니다."
+                : $"슬롯 {targetSlotKey.GetDisplayText()}로 실행 항목을 이동했습니다.");
         }
         catch (Exception)
         {

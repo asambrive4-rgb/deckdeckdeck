@@ -1,0 +1,428 @@
+<UserControl x:Class="DeckDeckDeck.App.Views.SnippetEditPanels.SnippetEditAndroidPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
+    </UserControl.Resources>
+
+    <!-- 6. Android (무선 ADB 연결 / 앱 원격설치) -->
+    <StackPanel Style="{StaticResource Deck.FieldGroupStyle}">
+        <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                   Text="Android 기능" />
+        <UniformGrid Columns="2" Margin="-3,0,-3,10">
+            <RadioButton Content="무선 ADB 연결"
+                         GroupName="SnippetAndroidSubMode"
+                         IsChecked="{Binding IsAdbPairingPresetActive, Mode=TwoWay}"
+                         Style="{StaticResource Deck.SubModeToggleStyle}" />
+            <RadioButton Content="앱 원격설치"
+                         GroupName="SnippetAndroidSubMode"
+                         IsChecked="{Binding IsRemoteInstallMode, Mode=TwoWay}"
+                         Style="{StaticResource Deck.SubModeToggleStyle}" />
+        </UniformGrid>
+
+        <!-- ADB 무선 디버깅 카드 -->
+        <Border Margin="0,2,0,4"
+                Style="{StaticResource Deck.InfoPanelBorderStyle}"
+                Visibility="{Binding IsAdbPairingPresetActive, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <StackPanel>
+                <TextBlock FontWeight="SemiBold"
+                           Foreground="{StaticResource Deck.Brush.Text.Primary}"
+                           Text="무선 디버깅 연결" />
+                <TextBlock Margin="0,4,0,8"
+                           Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                           Text="이 슬롯에 쓸 기기 IP를 입력하세요. 저장 후 실행하면 포트만 입력하는 창이 뜨고 adb connect 합니다."
+                           TextWrapping="Wrap" />
+                <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                           Text="기기 IP 주소" />
+                <TextBox FontFamily="Cascadia Code, Consolas"
+                         Style="{StaticResource Deck.TextBoxStyle}"
+                         Text="{Binding AdbDeviceIp, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="예: 10.42.17.83" />
+                <Button Command="{Binding ToggleAdvancedTerminalSettingsCommand}"
+                        HorizontalAlignment="Left"
+                        Margin="0,8,0,0"
+                        Padding="10,4"
+                        MinHeight="28"
+                        Width="Auto"
+                        FontSize="11.5"
+                        Style="{StaticResource Deck.SecondaryButtonStyle}"
+                        Content="고급 설정 열기/닫기 ⌵" />
+            </StackPanel>
+        </Border>
+
+        <!-- Android 원격설치 (복수 선택 지원: 태블릿 / 폰 / 워치) -->
+        <StackPanel Style="{StaticResource Deck.FieldGroupStyle}"
+                    Visibility="{Binding IsRemoteInstallMode, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                       Text="1. 대상 기기 종류 (복수 선택 가능 · 동시 설치)" />
+
+            <Grid Margin="0,4,0,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="6" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="6" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 태블릿 (4) -->
+                <Button Grid.Column="0"
+                        Command="{Binding SelectRemoteInstallTabletCommand}">
+                    <Button.Style>
+                        <Style TargetType="{x:Type Button}" BasedOn="{StaticResource Deck.TerminalPresetButtonStyle}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsRemoteInstallTabletSelected}" Value="True">
+                                    <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
+                                    <Setter Property="Background" Value="#FAF6F0" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <TextBlock Text="✓ " FontSize="12" FontWeight="Bold"
+                                       Foreground="{StaticResource Deck.Brush.Brand.Accent}"
+                                       Visibility="{Binding IsRemoteInstallTabletSelected, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                            <TextBlock Text="태블릿" FontSize="12.5" FontWeight="Bold"
+                                       Foreground="{StaticResource Deck.Brush.Text.Primary}" />
+                        </StackPanel>
+                        <TextBlock Text="슬롯 4 · ≥600dp" FontSize="10"
+                                   Margin="0,2,0,0"
+                                   HorizontalAlignment="Center"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Foreground="{StaticResource Deck.Brush.Text.Secondary}" />
+                    </StackPanel>
+                </Button>
+
+                <!-- 폰 (5) -->
+                <Button Grid.Column="2"
+                        Command="{Binding SelectRemoteInstallPhoneCommand}">
+                    <Button.Style>
+                        <Style TargetType="{x:Type Button}" BasedOn="{StaticResource Deck.TerminalPresetButtonStyle}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsRemoteInstallPhoneSelected}" Value="True">
+                                    <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
+                                    <Setter Property="Background" Value="#FAF6F0" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <TextBlock Text="✓ " FontSize="12" FontWeight="Bold"
+                                       Foreground="{StaticResource Deck.Brush.Brand.Accent}"
+                                       Visibility="{Binding IsRemoteInstallPhoneSelected, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                            <TextBlock Text="폰" FontSize="12.5" FontWeight="Bold"
+                                       Foreground="{StaticResource Deck.Brush.Text.Primary}" />
+                        </StackPanel>
+                        <TextBlock Text="슬롯 5 · 스마트폰" FontSize="10"
+                                   Margin="0,2,0,0"
+                                   HorizontalAlignment="Center"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Foreground="{StaticResource Deck.Brush.Text.Secondary}" />
+                    </StackPanel>
+                </Button>
+
+                <!-- 워치 (6) -->
+                <Button Grid.Column="4"
+                        Command="{Binding SelectRemoteInstallWatchCommand}">
+                    <Button.Style>
+                        <Style TargetType="{x:Type Button}" BasedOn="{StaticResource Deck.TerminalPresetButtonStyle}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsRemoteInstallWatchSelected}" Value="True">
+                                    <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
+                                    <Setter Property="Background" Value="#FAF6F0" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <TextBlock Text="✓ " FontSize="12" FontWeight="Bold"
+                                       Foreground="{StaticResource Deck.Brush.Brand.Accent}"
+                                       Visibility="{Binding IsRemoteInstallWatchSelected, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                            <TextBlock Text="워치" FontSize="12.5" FontWeight="Bold"
+                                       Foreground="{StaticResource Deck.Brush.Text.Primary}" />
+                        </StackPanel>
+                        <TextBlock Text="슬롯 6 · Wear OS" FontSize="10"
+                                   Margin="0,2,0,0"
+                                   HorizontalAlignment="Center"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Foreground="{StaticResource Deck.Brush.Text.Secondary}" />
+                    </StackPanel>
+                </Button>
+            </Grid>
+
+            <!-- 빠른 조합 프리셋 & 선택 요약 -->
+            <Grid Margin="0,0,0,4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="6" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Button Grid.Column="0"
+                        Command="{Binding SelectRemoteInstallTabletPhoneComboCommand}"
+                        MinHeight="40"
+                        Padding="6,6">
+                    <Button.Style>
+                        <Style TargetType="{x:Type Button}" BasedOn="{StaticResource Deck.TerminalPresetButtonStyle}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsRemoteInstallTabletPhoneComboSelected}" Value="True">
+                                    <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
+                                    <Setter Property="Background" Value="#FAF6F0" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <TextBlock Text="태블릿 + 폰 동시" FontSize="11" FontWeight="SemiBold"
+                               HorizontalAlignment="Center"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               Foreground="{StaticResource Deck.Brush.Text.Primary}" />
+                </Button>
+
+                <Button Grid.Column="2"
+                        Command="{Binding SelectRemoteInstallAllKindsCommand}"
+                        MinHeight="40"
+                        Padding="6,6">
+                    <Button.Style>
+                        <Style TargetType="{x:Type Button}" BasedOn="{StaticResource Deck.TerminalPresetButtonStyle}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsRemoteInstallAllKindsSelected}" Value="True">
+                                    <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
+                                    <Setter Property="Background" Value="#FAF6F0" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <TextBlock Text="전체 (태블릿·폰·워치)" FontSize="11" FontWeight="SemiBold"
+                               HorizontalAlignment="Center"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               Foreground="{StaticResource Deck.Brush.Text.Primary}" />
+                </Button>
+            </Grid>
+
+            <TextBlock Text="{Binding RemoteInstallDeviceKindSelectionSummary}"
+                       FontSize="10.5"
+                       Margin="0,2,0,10"
+                       TextWrapping="Wrap"
+                       Foreground="{StaticResource Deck.Brush.Text.Secondary}" />
+
+            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                       Text="2. 프로젝트 지정 방식" />
+            <Grid Margin="0,4,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="6" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Button Grid.Column="0"
+                        Command="{Binding SelectFixedRemoteInstallProjectModeCommand}">
+                    <Button.Style>
+                        <Style TargetType="{x:Type Button}" BasedOn="{StaticResource Deck.TerminalPresetButtonStyle}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsFixedRemoteInstallProjectMode}" Value="True">
+                                    <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
+                                    <Setter Property="Background" Value="#FAF6F0" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <TextBlock Text="✓ " FontSize="12" FontWeight="Bold"
+                                       Foreground="{StaticResource Deck.Brush.Brand.Accent}"
+                                       Visibility="{Binding IsFixedRemoteInstallProjectMode, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                            <TextBlock Text="고정 프로젝트" FontSize="12" FontWeight="Bold"
+                                       Foreground="{StaticResource Deck.Brush.Text.Primary}" />
+                        </StackPanel>
+                        <TextBlock Text="지정한 프로젝트 바로 설치" FontSize="10"
+                                   Margin="0,2,0,0"
+                                   HorizontalAlignment="Center"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Foreground="{StaticResource Deck.Brush.Text.Secondary}" />
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Column="2"
+                        Command="{Binding SelectPromptRemoteInstallProjectModeCommand}">
+                    <Button.Style>
+                        <Style TargetType="{x:Type Button}" BasedOn="{StaticResource Deck.TerminalPresetButtonStyle}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding RemoteInstallPromptProject}" Value="True">
+                                    <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
+                                    <Setter Property="Background" Value="#FAF6F0" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <TextBlock Text="✓ " FontSize="12" FontWeight="Bold"
+                                       Foreground="{StaticResource Deck.Brush.Brand.Accent}"
+                                       Visibility="{Binding RemoteInstallPromptProject, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                            <TextBlock Text="실행 시 선택" FontSize="12" FontWeight="Bold"
+                                       Foreground="{StaticResource Deck.Brush.Text.Primary}" />
+                        </StackPanel>
+                        <TextBlock Text="최근 5개·목록에서 매번 선택" FontSize="10"
+                                   Margin="0,2,0,0"
+                                   HorizontalAlignment="Center"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Foreground="{StaticResource Deck.Brush.Text.Secondary}" />
+                    </StackPanel>
+                </Button>
+            </Grid>
+
+            <StackPanel Visibility="{Binding IsFixedRemoteInstallProjectMode, Converter={StaticResource BooleanToVisibilityConverter}}">
+                <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                           Text="3. Android 프로젝트 폴더" />
+                <TextBox FontFamily="Cascadia Code, Consolas"
+                         Style="{StaticResource Deck.TextBoxStyle}"
+                         Text="{Binding RemoteInstallProjectPath, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="예: C:\Users\joajo\AndroidStudioProjects\WatchYouDoin" />
+                <WrapPanel Margin="0,8,0,4">
+                    <Button Margin="0,0,8,6"
+                            Command="{Binding ChooseRemoteInstallProjectFolderCommand}"
+                            Style="{StaticResource Deck.ImageActionButtonStyle}"
+                            Content="프로젝트 폴더 선택" />
+                    <Button Margin="0,0,8,6"
+                            Command="{Binding RescanRemoteInstallModulesCommand}"
+                            Style="{StaticResource Deck.SecondaryButtonStyle}"
+                            Padding="10,4"
+                            MinHeight="28"
+                            Content="모듈 다시 스캔" />
+                </WrapPanel>
+
+                <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                           Text="4. 빌드할 Android 앱 모듈" />
+                <ComboBox Margin="0,0,0,6"
+                          ItemsSource="{Binding RemoteInstallModuleOptions}"
+                          SelectedValue="{Binding RemoteInstallModule, Mode=TwoWay}"
+                          SelectedValuePath="ModuleName"
+                          DisplayMemberPath="DisplayLabel"
+                          Style="{StaticResource Deck.ComboBoxStyle}"
+                          Visibility="{Binding HasRemoteInstallModuleOptions, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                <TextBox FontFamily="Cascadia Code, Consolas"
+                         Style="{StaticResource Deck.TextBoxStyle}"
+                         Text="{Binding RemoteInstallModule, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="예: :phone:android 또는 :wear:android 또는 :app" />
+            </StackPanel>
+
+            <Border Visibility="{Binding RemoteInstallPromptProject, Converter={StaticResource BooleanToVisibilityConverter}}"
+                    Margin="0,0,0,8"
+                    Padding="12,10"
+                    CornerRadius="12"
+                    BorderThickness="1"
+                    BorderBrush="{StaticResource Deck.Brush.Line.Soft}"
+                    Background="{StaticResource Deck.Brush.Background.Surface}">
+                <StackPanel>
+                    <TextBlock FontSize="11.5"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource Deck.Brush.Text.Primary}"
+                               Text="슬롯을 누를 때 설치할 Android 프로젝트를 선택합니다"
+                               TextWrapping="Wrap" />
+                    <TextBlock Margin="0,4,0,0"
+                               FontSize="11"
+                               Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                               Text="최근 사용한 프로젝트 5개가 버튼으로 먼저 표시되며, '더보기'로 전체 목록이나 폴더 직접 찾기도 가능합니다. 다중 모듈 앱은 기기에 맞는 모듈이 자동 추천됩니다."
+                               TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <WrapPanel Margin="0,4,0,2">
+                <Button Margin="0,0,8,6"
+                        Command="{Binding ApplyBatch456RemoteInstallSlotsCommand}"
+                        Style="{StaticResource Deck.SecondaryButtonStyle}"
+                        Padding="10,4"
+                        MinHeight="28"
+                        ToolTip="{Binding Batch456ButtonToolTip}"
+                        Content="{Binding Batch456ButtonText}" />
+            </WrapPanel>
+
+            <CheckBox Margin="0,10,0,8"
+                      Style="{StaticResource Deck.CheckBoxStyle}"
+                      IsChecked="{Binding RemoteInstallLaunchAfterInstall}">
+                <TextBlock Text="설치 완료 후 앱 자동 실행 (assembleDebug 빌드 후 실행)"
+                           TextWrapping="Wrap" />
+            </CheckBox>
+
+            <!-- 연결된 ADB 기기 4단계 분류 미리보기 카드 -->
+            <Border Margin="0,4,0,6"
+                    Padding="12,10"
+                    CornerRadius="12"
+                    BorderThickness="1"
+                    BorderBrush="{StaticResource Deck.Brush.Line.Soft}"
+                    Background="{StaticResource Deck.Brush.Background.Surface}">
+                <StackPanel>
+                    <TextBlock FontSize="11.5"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource Deck.Brush.Text.Primary}"
+                               Text="실시간 ADB 기기 분류 상태 (특성 · 화면 dp · 모델명)"
+                               TextWrapping="Wrap" />
+                    <TextBlock Margin="0,4,0,8"
+                               FontSize="11.5"
+                               Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                               Text="{Binding RemoteInstallConnectedDevicesSummary}"
+                               TextWrapping="Wrap" />
+                    <WrapPanel Margin="0,0,0,-6">
+                        <Button Margin="0,0,8,6"
+                                Command="{Binding RefreshRemoteInstallDevicesCommand}"
+                                Padding="10,4"
+                                MinHeight="26"
+                                FontSize="11.5"
+                                Style="{StaticResource Deck.SecondaryButtonStyle}"
+                                Content="연결 기기 새로고침 ↻" />
+                        <Button Margin="0,0,8,6"
+                                Command="{Binding ToggleAdvancedRemoteInstallSettingsCommand}"
+                                Padding="10,4"
+                                MinHeight="26"
+                                FontSize="11.5"
+                                Style="{StaticResource Deck.SecondaryButtonStyle}"
+                                Content="고급: 특정 IP/시리얼 고정 ⌵" />
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 고급: 특정 기기 IP/시리얼 필터 -->
+            <StackPanel Visibility="{Binding ShowAdvancedRemoteInstallSettings, Converter={StaticResource BooleanToVisibilityConverter}}"
+                        Margin="0,4,0,0">
+                <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                           Text="특정 기기 IP 또는 시리얼 고정 (비워두면 기기 종류로 자동 매칭)"
+                           TextWrapping="Wrap" />
+                <TextBox FontFamily="Cascadia Code, Consolas"
+                         Style="{StaticResource Deck.TextBoxStyle}"
+                         Text="{Binding RemoteInstallTargetDevice, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="비워두면 연결된 태블릿/폰/워치 중 해당 종류 기기에 자동 설치합니다." />
+                <ItemsControl Margin="0,6,0,0"
+                              ItemsSource="{Binding CategoryAdbIpHints}"
+                              Visibility="{Binding HasCategoryAdbIpHints, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Button Margin="0,0,6,6"
+                                    Padding="8,3"
+                                    MinHeight="24"
+                                    FontSize="11"
+                                    Style="{StaticResource Deck.SecondaryButtonStyle}"
+                                    Command="{Binding DataContext.ApplyAdbIpHintCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                    CommandParameter="{Binding IpAddress}"
+                                    Content="{Binding DisplayLabel}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </StackPanel>
+    </StackPanel>
+</UserControl>

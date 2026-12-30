@@ -1,7 +1,8 @@
-// 역할: 윈도우 작업 스케줄러를 등록하거나 삭제하여 부팅 시 프로그램이 자동 실행되도록 설정합니다.
+// 역할: Windows Task Scheduler 2.0 COM API를 우선 사용해 시작프로그램을 빠르게 조회·등록·해제하고, 권한 상승이나 예외 환경에서는 schtasks.exe 폴백으로 안전하게 처리합니다.
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Xml.Linq;
@@ -16,6 +17,41 @@ public sealed class WindowsStartupRegistrationGateway : IStartupRegistrationGate
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string StartupTaskName = "DeckDeckDeck Startup";
     private const int SchtasksTimeoutMilliseconds = 120_000;
+    private const int TaskCreateOrUpdate = 6;
+    private const int TaskLogonInteractiveToken = 3;
+    private const int HResultFileNotFound = unchecked((int)0x80070002);
+    private const int HResultPathNotFound = unchecked((int)0x80070003);
+    private const int HResultAccessDenied = unchecked((int)0x80070005);
+
+    private readonly Func<ComTaskQueryResult> _queryTaskViaCom;
+    private readonly Func<ComTaskOperationResult> _deleteTaskViaCom;
+    private readonly Func<string, ComTaskOperationResult> _registerTaskViaCom;
+    private readonly Func<string, bool, SchtasksResult> _runSchtasks;
+    private readonly Func<bool> _isCurrentProcessElevated;
+
+    public WindowsStartupRegistrationGateway()
+        : this(
+            QueryScheduledTaskViaCom,
+            DeleteScheduledTaskViaCom,
+            RegisterScheduledTaskViaCom,
+            RunSchtasks,
+            IsCurrentProcessElevated)
+    {
+    }
+
+    internal WindowsStartupRegistrationGateway(
+        Func<ComTaskQueryResult> queryTaskViaCom,
+        Func<ComTaskOperationResult> deleteTaskViaCom,
+        Func<string, ComTaskOperationResult> registerTaskViaCom,
+        Func<string, bool, SchtasksResult> runSchtasks,
+        Func<bool> isCurrentProcessElevated)
+    {
+        _queryTaskViaCom = queryTaskViaCom;
+        _deleteTaskViaCom = deleteTaskViaCom;
+        _registerTaskViaCom = registerTaskViaCom;
+        _runSchtasks = runSchtasks;
+        _isCurrentProcessElevated = isCurrentProcessElevated;
+    }
 
     public StartupRegistrationState GetState()
     {
@@ -55,10 +91,7 @@ public sealed class WindowsStartupRegistrationGateway : IStartupRegistrationGate
         return StartupRegistrationResult.Success();
     }
 
-    private static string? GetExecutablePath()
-    {
-        return Environment.ProcessPath;
-    }
+    private static string? GetExecutablePath() => Environment.ProcessPath;
 
     private static bool IsRegistryStartupEnabled()
     {
@@ -81,11 +114,23 @@ public sealed class WindowsStartupRegistrationGateway : IStartupRegistrationGate
         }
     }
 
-    private static bool TryReadScheduledTaskState(out StartupRegistrationState state)
+    internal bool TryReadScheduledTaskState(out StartupRegistrationState state)
     {
-        var queryResult = RunSchtasks(
+        var comResult = _queryTaskViaCom();
+        switch (comResult.Status)
+        {
+            case ComTaskQueryStatus.Found:
+                state = new StartupRegistrationState(comResult.IsEnabled, true);
+                return true;
+            case ComTaskQueryStatus.NotFound:
+                state = StartupRegistrationState.Disabled;
+                return false;
+        }
+
+        // COM 접근 불가 환경에서는 기존 schtasks.exe XML 조회 폴백으로 안전하게 복구한다.
+        var queryResult = _runSchtasks(
             $"/Query /TN {QuoteArgument(StartupTaskName)} /XML",
-            requireAdministrator: false);
+            false);
         if (!queryResult.Succeeded || string.IsNullOrWhiteSpace(queryResult.Output))
         {
             state = StartupRegistrationState.Disabled;
@@ -116,24 +161,44 @@ public sealed class WindowsStartupRegistrationGateway : IStartupRegistrationGate
         }
     }
 
-    private static StartupRegistrationResult DeleteScheduledTaskIfExists()
+    internal StartupRegistrationResult DeleteScheduledTaskIfExists()
     {
+        var comResult = _deleteTaskViaCom();
+        switch (comResult)
+        {
+            case ComTaskOperationResult.Succeeded:
+            case ComTaskOperationResult.NotFound:
+                return StartupRegistrationResult.Success();
+            case ComTaskOperationResult.AccessDenied:
+            {
+                var elevatedDelete = _runSchtasks(
+                    $"/Delete /TN {QuoteArgument(StartupTaskName)} /F",
+                    true);
+                return elevatedDelete.Succeeded
+                    ? StartupRegistrationResult.Success()
+                    : StartupRegistrationResult.Failure(
+                        elevatedDelete.ErrorMessage
+                        ?? "관리자 시작 작업을 제거하지 못했습니다.");
+            }
+        }
+
+        // COM 사용 불가 시 기존 schtasks.exe 폴백 경로 유지
         if (!ScheduledTaskExists())
         {
             return StartupRegistrationResult.Success();
         }
 
-        var deleteResult = RunSchtasks(
+        var deleteResult = _runSchtasks(
             $"/Delete /TN {QuoteArgument(StartupTaskName)} /F",
-            requireAdministrator: false);
+            false);
         if (deleteResult.Succeeded)
         {
             return StartupRegistrationResult.Success();
         }
 
-        deleteResult = RunSchtasks(
+        deleteResult = _runSchtasks(
             $"/Delete /TN {QuoteArgument(StartupTaskName)} /F",
-            requireAdministrator: true);
+            true);
         return deleteResult.Succeeded
             ? StartupRegistrationResult.Success()
             : StartupRegistrationResult.Failure(
@@ -141,26 +206,30 @@ public sealed class WindowsStartupRegistrationGateway : IStartupRegistrationGate
                 ?? "관리자 시작 작업을 제거하지 못했습니다.");
     }
 
-    private static bool ScheduledTaskExists()
-    {
-        return RunSchtasks(
-            $"/Query /TN {QuoteArgument(StartupTaskName)}",
-            requireAdministrator: false)
-            .Succeeded;
-    }
+    private bool ScheduledTaskExists() =>
+        _runSchtasks($"/Query /TN {QuoteArgument(StartupTaskName)}", false).Succeeded;
 
-    private static StartupRegistrationResult CreateOrUpdateScheduledTask(string executablePath)
+    internal StartupRegistrationResult CreateOrUpdateScheduledTask(string executablePath)
     {
+        var taskXmlDocument = CreateStartupTaskXml(executablePath);
+
+        // 이미 관리자 권한으로 실행 중이면 COM API로 프로세스 생성 없이 즉시 등록한다.
+        if (_isCurrentProcessElevated()
+            && _registerTaskViaCom(SerializeTaskXml(taskXmlDocument)) == ComTaskOperationResult.Succeeded)
+        {
+            return StartupRegistrationResult.Success();
+        }
+
         var taskXmlPath = Path.Combine(
             Path.GetTempPath(),
             $"DeckDeckDeck-startup-{Guid.NewGuid():N}.xml");
 
         try
         {
-            CreateStartupTaskXml(executablePath).Save(taskXmlPath);
-            var createResult = RunSchtasks(
+            taskXmlDocument.Save(taskXmlPath);
+            var createResult = _runSchtasks(
                 $"/Create /TN {QuoteArgument(StartupTaskName)} /XML {QuoteArgument(taskXmlPath)} /F",
-                requireAdministrator: true);
+                true);
 
             return createResult.Succeeded
                 ? StartupRegistrationResult.Success()
@@ -171,6 +240,225 @@ public sealed class WindowsStartupRegistrationGateway : IStartupRegistrationGate
         finally
         {
             TryDeleteFile(taskXmlPath);
+        }
+    }
+
+    private static string SerializeTaskXml(XDocument document)
+    {
+        using var writer = new StringWriter();
+        document.Save(writer);
+        return writer.ToString();
+    }
+
+    private static bool IsCurrentProcessElevated()
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var principal = new WindowsPrincipal(identity);
+            return principal.IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static ComTaskQueryResult QueryScheduledTaskViaCom()
+    {
+        object? serviceObj = null;
+        object? rootFolderObj = null;
+        object? taskObj = null;
+
+        try
+        {
+            var schedulerType = Type.GetTypeFromProgID("Schedule.Service");
+            if (schedulerType is null)
+            {
+                return ComTaskQueryResult.Unavailable;
+            }
+
+            serviceObj = Activator.CreateInstance(schedulerType);
+            if (serviceObj is null)
+            {
+                return ComTaskQueryResult.Unavailable;
+            }
+
+            dynamic service = serviceObj;
+            service.Connect();
+            rootFolderObj = service.GetFolder("\\");
+            if (rootFolderObj is null)
+            {
+                return ComTaskQueryResult.Unavailable;
+            }
+
+            dynamic rootFolder = rootFolderObj;
+            taskObj = rootFolder.GetTask(StartupTaskName);
+            if (taskObj is null)
+            {
+                return ComTaskQueryResult.NotFound;
+            }
+
+            dynamic task = taskObj;
+            bool isEnabled = task.Enabled;
+            return ComTaskQueryResult.Found(isEnabled);
+        }
+        catch (FileNotFoundException)
+        {
+            return ComTaskQueryResult.NotFound;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return ComTaskQueryResult.NotFound;
+        }
+        catch (COMException ex) when (ex.HResult is HResultFileNotFound or HResultPathNotFound)
+        {
+            return ComTaskQueryResult.NotFound;
+        }
+        catch
+        {
+            return ComTaskQueryResult.Unavailable;
+        }
+        finally
+        {
+            ReleaseCom(taskObj);
+            ReleaseCom(rootFolderObj);
+            ReleaseCom(serviceObj);
+        }
+    }
+
+    private static ComTaskOperationResult DeleteScheduledTaskViaCom()
+    {
+        object? serviceObj = null;
+        object? rootFolderObj = null;
+
+        try
+        {
+            var schedulerType = Type.GetTypeFromProgID("Schedule.Service");
+            if (schedulerType is null)
+            {
+                return ComTaskOperationResult.Unavailable;
+            }
+
+            serviceObj = Activator.CreateInstance(schedulerType);
+            if (serviceObj is null)
+            {
+                return ComTaskOperationResult.Unavailable;
+            }
+
+            dynamic service = serviceObj;
+            service.Connect();
+            rootFolderObj = service.GetFolder("\\");
+            if (rootFolderObj is null)
+            {
+                return ComTaskOperationResult.Unavailable;
+            }
+
+            dynamic rootFolder = rootFolderObj;
+            rootFolder.DeleteTask(StartupTaskName, 0);
+            return ComTaskOperationResult.Succeeded;
+        }
+        catch (FileNotFoundException)
+        {
+            return ComTaskOperationResult.NotFound;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return ComTaskOperationResult.NotFound;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return ComTaskOperationResult.AccessDenied;
+        }
+        catch (COMException ex) when (ex.HResult is HResultFileNotFound or HResultPathNotFound)
+        {
+            return ComTaskOperationResult.NotFound;
+        }
+        catch (COMException ex) when (ex.HResult == HResultAccessDenied)
+        {
+            return ComTaskOperationResult.AccessDenied;
+        }
+        catch
+        {
+            return ComTaskOperationResult.Unavailable;
+        }
+        finally
+        {
+            ReleaseCom(rootFolderObj);
+            ReleaseCom(serviceObj);
+        }
+    }
+
+    private static ComTaskOperationResult RegisterScheduledTaskViaCom(string xmlText)
+    {
+        object? serviceObj = null;
+        object? rootFolderObj = null;
+        object? registeredTaskObj = null;
+
+        try
+        {
+            var schedulerType = Type.GetTypeFromProgID("Schedule.Service");
+            if (schedulerType is null)
+            {
+                return ComTaskOperationResult.Unavailable;
+            }
+
+            serviceObj = Activator.CreateInstance(schedulerType);
+            if (serviceObj is null)
+            {
+                return ComTaskOperationResult.Unavailable;
+            }
+
+            dynamic service = serviceObj;
+            service.Connect();
+            rootFolderObj = service.GetFolder("\\");
+            if (rootFolderObj is null)
+            {
+                return ComTaskOperationResult.Unavailable;
+            }
+
+            dynamic rootFolder = rootFolderObj;
+            registeredTaskObj = rootFolder.RegisterTask(
+                StartupTaskName,
+                xmlText,
+                TaskCreateOrUpdate,
+                null,
+                null,
+                TaskLogonInteractiveToken,
+                null);
+            return ComTaskOperationResult.Succeeded;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return ComTaskOperationResult.AccessDenied;
+        }
+        catch (COMException ex) when (ex.HResult == HResultAccessDenied)
+        {
+            return ComTaskOperationResult.AccessDenied;
+        }
+        catch
+        {
+            return ComTaskOperationResult.Unavailable;
+        }
+        finally
+        {
+            ReleaseCom(registeredTaskObj);
+            ReleaseCom(rootFolderObj);
+            ReleaseCom(serviceObj);
+        }
+    }
+
+    private static void ReleaseCom(object? comObject)
+    {
+        if (comObject is not null && Marshal.IsComObject(comObject))
+        {
+            try
+            {
+                Marshal.ReleaseComObject(comObject);
+            }
+            catch
+            {
+            }
         }
     }
 
@@ -293,41 +581,61 @@ public sealed class WindowsStartupRegistrationGateway : IStartupRegistrationGate
         return $"\"{value.Replace("\"", "\\\"")}\"";
     }
 
-    private static void TryDeleteFile(string path)
-    {
-        try
-        {
-            File.Delete(path);
-        }
-        catch
-        {
-        }
-    }
-
     private static void TryKill(Process process)
     {
         try
         {
-            process.Kill();
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
         }
         catch
         {
         }
     }
 
-    private sealed record SchtasksResult(
-        bool Succeeded,
-        string Output,
-        string? ErrorMessage)
+    private static void TryDeleteFile(string path)
     {
-        public static SchtasksResult Success(string output)
+        try
         {
-            return new SchtasksResult(true, output, null);
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
         }
+        catch
+        {
+        }
+    }
 
-        public static SchtasksResult Failure(string errorMessage, string output = "")
-        {
-            return new SchtasksResult(false, output, errorMessage);
-        }
+    internal enum ComTaskQueryStatus
+    {
+        Found,
+        NotFound,
+        Unavailable
+    }
+
+    internal readonly record struct ComTaskQueryResult(ComTaskQueryStatus Status, bool IsEnabled)
+    {
+        public static ComTaskQueryResult Found(bool isEnabled) => new(ComTaskQueryStatus.Found, isEnabled);
+        public static ComTaskQueryResult NotFound { get; } = new(ComTaskQueryStatus.NotFound, false);
+        public static ComTaskQueryResult Unavailable { get; } = new(ComTaskQueryStatus.Unavailable, false);
+    }
+
+    internal enum ComTaskOperationResult
+    {
+        Succeeded,
+        NotFound,
+        AccessDenied,
+        Unavailable
+    }
+
+    internal sealed record SchtasksResult(bool Succeeded, string Output, string? ErrorMessage)
+    {
+        public static SchtasksResult Success(string output) => new(true, output, null);
+
+        public static SchtasksResult Failure(string errorMessage, string output = "") =>
+            new(false, output, errorMessage);
     }
 }

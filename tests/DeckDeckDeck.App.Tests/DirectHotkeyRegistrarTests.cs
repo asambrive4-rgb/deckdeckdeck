@@ -199,6 +199,64 @@ public sealed class DirectHotkeyRegistrarTests
         Assert.Equal([actionId], pressed);
     }
 
+    [Fact]
+    public void ResetTransientKeyStateRecoversFromMissedKeyUp()
+    {
+        var actionId = Guid.NewGuid();
+        var pressed = new List<Guid>();
+        var registrar = new DirectHotkeyRegistrar(_ => false);
+        registrar.DirectHotkeyPressed += (_, e) => pressed.Add(e.HotkeyActionId);
+        registrar.Refresh([new DirectHotkeyRegistration(actionId, new HotkeyGesture(0x67, HotkeyModifiers.None))]);
+
+        Assert.True(registrar.HandleKeyboardEventForTest(Win32Constants.WmKeydown, 0x67));
+        // KeyUp 누락 상태에서 세션 전환/잠금 해제 복구 호출
+        registrar.ResetTransientKeyState();
+        Assert.True(registrar.HandleKeyboardEventForTest(Win32Constants.WmKeydown, 0x67));
+
+        Assert.Equal([actionId, actionId], pressed);
+    }
+
+    [Fact]
+    public void ReleasingModifierKeyClearsModifiedPressedGesture()
+    {
+        var actionId = Guid.NewGuid();
+        var pressedKeys = new HashSet<int> { Win32Constants.VkControl };
+        var pressed = new List<Guid>();
+        var registrar = new DirectHotkeyRegistrar(pressedKeys.Contains);
+        registrar.DirectHotkeyPressed += (_, e) => pressed.Add(e.HotkeyActionId);
+        registrar.Refresh([
+            new DirectHotkeyRegistration(actionId, new HotkeyGesture(0x4B, HotkeyModifiers.Control))
+        ]);
+
+        Assert.True(registrar.HandleKeyboardEventForTest(Win32Constants.WmKeydown, 0x4B));
+        // K 키 KeyUp이 누락된 채 Ctrl이 먼저 올라간 경우에도 다음 입력이 정상 동작해야 함
+        registrar.HandleKeyboardEventForTest(Win32Constants.WmKeyup, Win32Constants.VkLControl);
+        Assert.True(registrar.HandleKeyboardEventForTest(Win32Constants.WmKeydown, 0x4B));
+
+        Assert.Equal([actionId, actionId], pressed);
+    }
+
+    [Fact]
+    public void CustomDispatcherDefersEventInvocationOutsideHookReturn()
+    {
+        var actionId = Guid.NewGuid();
+        var pressed = new List<Guid>();
+        Action? deferred = null;
+        var registrar = new DirectHotkeyRegistrar(
+            _ => false,
+            _ => false,
+            action => deferred = action);
+        registrar.DirectHotkeyPressed += (_, e) => pressed.Add(e.HotkeyActionId);
+        registrar.Refresh([new DirectHotkeyRegistration(actionId, new HotkeyGesture(0x67, HotkeyModifiers.None))]);
+
+        Assert.True(registrar.HandleKeyboardEventForTest(Win32Constants.WmKeydown, 0x67));
+        Assert.Empty(pressed);
+        Assert.NotNull(deferred);
+
+        deferred!();
+        Assert.Equal([actionId], pressed);
+    }
+
     private sealed class StubTextInputFocusDetector : ITextInputFocusDetector
     {
         private readonly bool _isTextInputFocused;

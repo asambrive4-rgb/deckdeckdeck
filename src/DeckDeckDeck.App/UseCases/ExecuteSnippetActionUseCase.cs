@@ -49,7 +49,7 @@ public sealed class ExecuteSnippetActionUseCase(
         catch (Exception ex)
         {
             return ExecuteSnippetActionResult.Failure(
-                logMessage: $"Paste failed for action {request.Action.Id}.",
+                logMessage: $"Action execution failed for {request.Action.ActionType} ({request.Action.Id}).",
                 exception: ex);
         }
     }

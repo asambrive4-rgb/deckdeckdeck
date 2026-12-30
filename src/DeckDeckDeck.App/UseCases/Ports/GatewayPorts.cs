@@ -17,6 +17,9 @@ public interface IDialogAdapter
 {
     bool Confirm(string title, string message);
 
+    SlotConflictResolution ConfirmSnippetSlotConflict(string title, string message) =>
+        Confirm(title, message) ? SlotConflictResolution.Overwrite : SlotConflictResolution.None;
+
     void ShowInformation(string title, string message);
 
     string? SelectImageFile();

@@ -124,7 +124,51 @@ public sealed class DirectHotkeyExecutionTests
 
         var call = Assert.Single(pasteService.Calls);
         Assert.Equal("First paste", call.Action.Content);
-        Assert.Equal("Action is already running.", viewModel.StatusMessage);
+        Assert.Equal("이미 실행 중인 작업이 있습니다.", viewModel.StatusMessage);
+
+        pasteService.Complete();
+        await firstTask;
+    }
+
+    [Fact]
+    public async Task DirectHotkeyAllowsIndependentMediaActionWhilePasteIsRunning()
+    {
+        var services = CreateServices();
+        var pasteHotkey = services.HotkeyActionRepository.Create(CreatePasteAction(
+            "Blocking Paste",
+            new HotkeyGesture(0x67, HotkeyModifiers.None),
+            isEnabled: true,
+            content: "First paste"));
+        var mediaHotkey = services.HotkeyActionRepository.Create(new HotkeyActionSaveData(
+            "Media Next",
+            new HotkeyGesture(0x68, HotkeyModifiers.None),
+            IsEnabled: true,
+            Content: string.Empty,
+            Description: null,
+            ImagePath: null,
+            ThumbnailPath: null,
+            SnippetActionType.MediaAction,
+            LaunchPath: string.Empty,
+            SlotImageMode.Auto,
+            AutoIcon: null,
+            LaunchUrl: null,
+            SnippetMediaProvider.System,
+            SnippetMediaCommand.NextTrack));
+        var pasteService = new BlockingClipboardPasteGateway();
+        var mediaGateway = new RecordingSystemMediaActionGatewayAdapter();
+        var viewModel = CreateMainViewModel(
+            services,
+            pasteService,
+            () => new IntPtr(456),
+            () => { },
+            mediaActionService: mediaGateway);
+
+        var firstTask = viewModel.ExecuteDirectHotkeyAsync(pasteHotkey.Id);
+        await pasteService.Started;
+
+        await viewModel.ExecuteDirectHotkeyAsync(mediaHotkey.Id);
+
+        Assert.Single(mediaGateway.Commands, SnippetMediaCommand.NextTrack);
 
         pasteService.Complete();
         await firstTask;

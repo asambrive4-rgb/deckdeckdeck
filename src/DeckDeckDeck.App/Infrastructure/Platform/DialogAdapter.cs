@@ -1,7 +1,11 @@
 // 역할: 파일 열기, 앱 선택, 블루투스 기기 선택, 저장 확인, 알림 메시지 등 윈도우 대화상자를 화면에 띄웁니다.
 using DeckDeckDeck.App.Domain;
+using DeckDeckDeck.App.UseCases;
 using DeckDeckDeck.App.UseCases.Ports;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using Microsoft.Win32;
 
 namespace DeckDeckDeck.App.Infrastructure.Platform;
@@ -17,6 +21,30 @@ public class DialogAdapter : IDialogAdapter
             title,
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning) == MessageBoxResult.Yes;
+    }
+
+    public virtual SlotConflictResolution ConfirmSnippetSlotConflict(string title, string message)
+    {
+        if (Application.Current?.Dispatcher is { } dispatcher && !dispatcher.CheckAccess())
+        {
+            var captured = SlotConflictResolution.None;
+            dispatcher.Invoke(() =>
+            {
+                captured = ConfirmSnippetSlotConflict(title, message);
+            });
+            return captured;
+        }
+
+        var window = new SlotConflictChoiceWindow(title, message);
+        var owner = Application.Current?.MainWindow;
+        if (owner is { IsLoaded: true, IsVisible: true })
+        {
+            window.Owner = owner;
+            window.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        }
+
+        window.ShowDialog();
+        return window.Resolution;
     }
 
     public virtual void ShowInformation(string title, string message)
@@ -324,5 +352,95 @@ public class DialogAdapter : IDialogAdapter
         }
 
         return window.ShowDialog() == true ? window.Selection : null;
+    }
+
+    private sealed class SlotConflictChoiceWindow : Window
+    {
+        public SlotConflictResolution Resolution { get; private set; } = SlotConflictResolution.None;
+
+        public SlotConflictChoiceWindow(string title, string message)
+        {
+            Title = title;
+            Width = 420;
+            MinWidth = 360;
+            SizeToContent = SizeToContent.Height;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = true;
+            Topmost = true;
+            Background = Application.Current?.TryFindResource("Deck.Brush.Background.App") as Brush
+                ?? new SolidColorBrush(Color.FromRgb(0xF2, 0xEE, 0xE7));
+
+            var root = new DockPanel { Margin = new Thickness(20) };
+
+            var buttons = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 16, 0, 0)
+            };
+
+            var cancelButton = CreateButton("취소", isCancel: true);
+            cancelButton.Margin = new Thickness(0, 0, 8, 0);
+            cancelButton.Click += (_, _) => Choose(SlotConflictResolution.None);
+
+            var overwriteButton = CreateButton("덮어쓰기");
+            overwriteButton.Margin = new Thickness(0, 0, 8, 0);
+            overwriteButton.Click += (_, _) => Choose(SlotConflictResolution.Overwrite);
+
+            var swapButton = CreateButton("교체", isDefault: true);
+            swapButton.Click += (_, _) => Choose(SlotConflictResolution.Swap);
+
+            buttons.Children.Add(cancelButton);
+            buttons.Children.Add(overwriteButton);
+            buttons.Children.Add(swapButton);
+
+            DockPanel.SetDock(buttons, Dock.Bottom);
+            root.Children.Add(buttons);
+
+            root.Children.Add(new TextBlock
+            {
+                Text = message,
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 14,
+                Foreground = Application.Current?.TryFindResource("Deck.Brush.Text.Primary") as Brush
+                    ?? new SolidColorBrush(Color.FromRgb(0x1E, 0x1B, 0x18))
+            });
+
+            Content = root;
+
+            PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key != Key.Escape)
+                {
+                    return;
+                }
+
+                Choose(SlotConflictResolution.None);
+                e.Handled = true;
+            };
+            Loaded += (_, _) =>
+            {
+                Activate();
+                swapButton.Focus();
+            };
+        }
+
+        private void Choose(SlotConflictResolution resolution)
+        {
+            Resolution = resolution;
+            DialogResult = resolution != SlotConflictResolution.None;
+            Close();
+        }
+
+        private static Button CreateButton(string text, bool isDefault = false, bool isCancel = false) => new()
+        {
+            Content = text,
+            MinWidth = 88,
+            MinHeight = 36,
+            IsDefault = isDefault,
+            IsCancel = isCancel,
+            Padding = new Thickness(12, 6, 12, 6)
+        };
     }
 }

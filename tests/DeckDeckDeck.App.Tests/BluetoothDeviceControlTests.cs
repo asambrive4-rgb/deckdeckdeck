@@ -210,6 +210,25 @@ public sealed class BluetoothDeviceControlTests
     }
 
     [Fact]
+    public async Task WindowsBluetoothDeviceControlGateway_UnknownDeviceName_ReturnsFalseImmediatelyWithoutFalseSuccess()
+    {
+        var notifier = new FakeBluetoothFeedbackNotifier();
+        var gateway = new WindowsBluetoothDeviceControlGateway(
+            getInstalledServices: _ => new HashSet<Guid>(),
+            setServiceState: (_, _, _) => 0,
+            findDeviceAddressByName: _ => null,
+            waitForCompletion: false,
+            feedbackNotifier: notifier);
+
+        var command = new BluetoothAudioCommand(BluetoothAudioActionKind.Connect, "NonExistentHeadphones");
+        var result = await gateway.TryControlAsync(command);
+
+        Assert.False(result);
+        Assert.Single(notifier.CompletedCalls);
+        Assert.False(notifier.CompletedCalls[0].Succeeded);
+    }
+
+    [Fact]
     public async Task ExecuteSnippetActionUseCase_BluetoothCommand_UsesBluetoothGatewayWithoutSpawningTerminal()
     {
         var terminalCalled = false;

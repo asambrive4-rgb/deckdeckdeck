@@ -107,7 +107,7 @@ public sealed class MainViewModelPasteTests
         var call = Assert.Single(pasteService.Calls);
         Assert.Equal("First paste.", call.Action.Content);
         Assert.Equal(2, completedPasteSelections);
-        Assert.Equal("Action is already running.", viewModel.StatusMessage);
+        Assert.Equal("이미 실행 중인 작업이 있습니다.", viewModel.StatusMessage);
 
         pasteService.Complete();
         Assert.Equal(2, completedPasteSelections);

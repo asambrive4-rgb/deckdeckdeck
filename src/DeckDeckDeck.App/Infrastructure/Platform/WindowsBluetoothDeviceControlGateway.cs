@@ -154,11 +154,21 @@ public sealed class WindowsBluetoothDeviceControlGateway : IBluetoothDeviceContr
             }, cancellationToken);
         }
 
+        // 백그라운드 실행 전 대상 기기 주소를 즉시 검증해, 존재하지 않는 기기에 대한 거짓 성공을 방지한다.
+        if (!TryResolveTargetAddress(command.Target, out var resolvedAddress))
+        {
+            var displayName = ResolveDisplayName(command.Target);
+            _logger?.Log($"Bluetooth control failed: device '{command.Target}' not found.");
+            _feedbackNotifier?.NotifyStarting(command.Action, displayName);
+            _feedbackNotifier?.NotifyCompleted(command.Action, displayName, succeeded: false, "페어링된 블루투스 기기를 찾을 수 없습니다");
+            return Task.FromResult(false);
+        }
+
         _ = Task.Run(async () =>
         {
             try
             {
-                await ExecuteCommandWithFeedbackAsync(command, CancellationToken.None);
+                await ExecuteResolvedCommandWithFeedbackAsync(command, resolvedAddress, CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -173,9 +183,9 @@ public sealed class WindowsBluetoothDeviceControlGateway : IBluetoothDeviceContr
         BluetoothAudioCommand command,
         CancellationToken externalCancellationToken)
     {
-        var displayName = ResolveDisplayName(command.Target);
         if (!TryResolveTargetAddress(command.Target, out var address))
         {
+            var displayName = ResolveDisplayName(command.Target);
             _logger?.Log($"Bluetooth control failed: device '{command.Target}' not found.");
             _feedbackNotifier?.NotifyStarting(command.Action, displayName);
             const string notFoundDetail = "페어링된 블루투스 기기를 찾을 수 없습니다";
@@ -183,6 +193,15 @@ public sealed class WindowsBluetoothDeviceControlGateway : IBluetoothDeviceContr
             return new BluetoothControlResult(false, BluetoothControlOutcomeKind.DeviceNotFound, notFoundDetail);
         }
 
+        return await ExecuteResolvedCommandWithFeedbackAsync(command, address, externalCancellationToken);
+    }
+
+    private async Task<BluetoothControlResult> ExecuteResolvedCommandWithFeedbackAsync(
+        BluetoothAudioCommand command,
+        ulong address,
+        CancellationToken externalCancellationToken)
+    {
+        var displayName = ResolveDisplayName(command.Target);
         var gate = _deviceGates.GetOrAdd(address, static _ => new DeviceOperationGate());
         using var operationCts = gate.BeginLatestOperation(externalCancellationToken);
         var ct = operationCts.Token;

@@ -1,4 +1,4 @@
-// 역할: 슬롯의 위치 순서 변경 및 카테고리 간 슬롯 이동 로직이 안전한지 검증하는 단위 테스트 모음입니다.
+// 역할: 슬롯의 위치 순서 변경(이동/교체/덮어쓰기) 및 카테고리 간 슬롯 이동 로직이 안전한지 검증하는 단위 테스트 모음입니다.
 using DeckDeckDeck.App.Models;
 using DeckDeckDeck.App.UseCases;
 using DeckDeckDeck.App.ViewModels;
@@ -133,7 +133,7 @@ public sealed class SlotLayoutUseCaseTests
             category.Id,
             SlotKey.Numpad3,
             SlotKey.Numpad7,
-            OverwriteConfirmed: false));
+            SlotConflictResolution.None));
 
         Assert.True(result.Succeeded);
         Assert.Null(services.SnippetRepository.GetByCategoryId(category.Id)
@@ -158,7 +158,7 @@ public sealed class SlotLayoutUseCaseTests
             category.Id,
             SlotKey.Numpad3,
             SlotKey.Numpad7,
-            OverwriteConfirmed: false));
+            SlotConflictResolution.None));
 
         Assert.False(result.Succeeded);
         Assert.True(result.NeedsOverwriteConfirmation);
@@ -185,13 +185,69 @@ public sealed class SlotLayoutUseCaseTests
             category.Id,
             SlotKey.Numpad3,
             SlotKey.Numpad7,
-            OverwriteConfirmed: true));
+            SlotConflictResolution.Overwrite));
 
         var remaining = services.SnippetRepository.GetByCategoryId(category.Id);
         Assert.True(result.Succeeded);
+        Assert.False(result.WasSwapped);
         Assert.Single(remaining);
         Assert.Equal(source.Id, remaining[0].Id);
         Assert.Equal(SlotKey.Numpad7, remaining[0].SlotKey);
+    }
+
+    [Fact]
+    public void MoveSnippetSlotSwapsTargetAndPreservesFolderDescendants()
+    {
+        var services = CreateServices();
+        var category = services.CategoryRepository.Create(SlotKey.Numpad1, "Tools", null);
+        var source = services.SnippetRepository.Create(
+            category.Id,
+            SlotKey.Numpad3,
+            "Paste",
+            "Hello",
+            null);
+        var targetFolder = services.SnippetRepository.Create(
+            category.Id,
+            SlotKey.Numpad7,
+            new DeckDeckDeck.App.UseCases.Ports.SnippetSaveData(
+                Title: "Folder",
+                Content: string.Empty,
+                Description: string.Empty,
+                ImagePath: null,
+                ThumbnailPath: null,
+                ActionType: SnippetActionType.Folder));
+        var child = services.SnippetRepository.Create(
+            category.Id,
+            SlotKey.Numpad1,
+            new DeckDeckDeck.App.UseCases.Ports.SnippetSaveData(
+                Title: "Child",
+                Content: "Inside",
+                Description: string.Empty,
+                ImagePath: null,
+                ThumbnailPath: null,
+                ActionType: SnippetActionType.PasteText),
+            parentSnippetId: targetFolder.Id);
+        var autoBackup = new RecordingAutoBackupCoordinator();
+        var useCase = new MoveSnippetSlotUseCase(
+            services.SnippetRepository,
+            services.SettingsRepository,
+            services.ImageFileRepository,
+            autoBackup);
+
+        var result = useCase.Execute(new MoveSnippetSlotRequest(
+            category.Id,
+            SlotKey.Numpad3,
+            SlotKey.Numpad7,
+            SlotConflictResolution.Swap));
+
+        var roots = services.SnippetRepository.GetChildren(category.Id, parentSnippetId: null);
+        Assert.True(result.Succeeded);
+        Assert.True(result.WasSwapped);
+        Assert.Equal(2, roots.Count);
+        Assert.Equal(source.Id, roots.Single(item => item.SlotKey == SlotKey.Numpad7).Id);
+        Assert.Equal(targetFolder.Id, roots.Single(item => item.SlotKey == SlotKey.Numpad3).Id);
+        Assert.Equal(child.Id, Assert.Single(services.SnippetRepository.GetChildren(category.Id, targetFolder.Id)).Id);
+        Assert.Equal(1, autoBackup.RequestCount);
     }
 
     [Fact]

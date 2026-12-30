@@ -1,0 +1,202 @@
+<UserControl x:Class="DeckDeckDeck.App.Views.SnippetEditPanels.SnippetEditSystemUtilityPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
+    </UserControl.Resources>
+
+    <!-- 4. 시스템 · 편의 (화면 끄기 / 블루투스 / 기본 브라우저 / 타이머) -->
+    <StackPanel Style="{StaticResource Deck.FieldGroupStyle}">
+        <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                   Text="기능 선택" />
+        <UniformGrid Columns="2" Margin="-3,0,-3,10">
+            <RadioButton Content="화면 끄기"
+                         GroupName="SnippetSystemSubMode"
+                         IsChecked="{Binding IsTurnOffDisplayPresetActive, Mode=TwoWay}"
+                         Style="{StaticResource Deck.SubModeToggleStyle}" />
+            <RadioButton Content="블루투스"
+                         GroupName="SnippetSystemSubMode"
+                         IsChecked="{Binding IsBluetoothPresetActive, Mode=TwoWay}"
+                         Style="{StaticResource Deck.SubModeToggleStyle}" />
+            <RadioButton Content="기본 브라우저"
+                         GroupName="SnippetSystemSubMode"
+                         IsChecked="{Binding IsDefaultBrowserPresetActive, Mode=TwoWay}"
+                         Style="{StaticResource Deck.SubModeToggleStyle}" />
+            <RadioButton Content="타이머"
+                         GroupName="SnippetSystemSubMode"
+                         IsChecked="{Binding IsTimerMode, Mode=TwoWay}"
+                         Style="{StaticResource Deck.SubModeToggleStyle}" />
+        </UniformGrid>
+
+        <!-- 기본 브라우저 카드 -->
+        <Border Margin="0,2,0,4"
+                Padding="12,10"
+                CornerRadius="12"
+                BorderThickness="1"
+                BorderBrush="{StaticResource Deck.Brush.Line.Soft}"
+                Background="{StaticResource Deck.Brush.Background.Surface}"
+                Visibility="{Binding IsDefaultBrowserPresetActive, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                           Text="전환할 브라우저" />
+                <ComboBox Margin="0,4,0,8"
+                          ItemsSource="{Binding DefaultBrowserOptions}"
+                          SelectedValuePath="Key"
+                          SelectedValue="{Binding SelectedDefaultBrowserKey, Mode=TwoWay}"
+                          DisplayMemberPath="Label"
+                          Style="{StaticResource Deck.ComboBoxStyle}" />
+                <TextBlock Margin="0,2,0,2"
+                           FontSize="11.5"
+                           TextWrapping="Wrap"
+                           Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                           Text="• 실행 시 선택한 브라우저 이름을 클립보드에 복사합니다." />
+                <TextBlock Margin="0,2,0,6"
+                           FontSize="11.5"
+                           TextWrapping="Wrap"
+                           Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                           Text="• Windows 기본 앱 설정이 열리면 검색창에 Ctrl+V 후 [기본값으로 설정]을 누르세요." />
+                <Button Command="{Binding ToggleAdvancedTerminalSettingsCommand}"
+                        HorizontalAlignment="Left"
+                        Padding="10,4"
+                        MinHeight="28"
+                        Width="Auto"
+                        FontSize="11.5"
+                        Style="{StaticResource Deck.SecondaryButtonStyle}"
+                        Content="고급 설정 열기/닫기 ⌵" />
+            </StackPanel>
+        </Border>
+
+        <!-- 화면 끄기 카드 -->
+        <Border Margin="0,2,0,4"
+                Padding="12,10"
+                CornerRadius="12"
+                BorderThickness="1"
+                BorderBrush="{StaticResource Deck.Brush.Line.Soft}"
+                Background="{StaticResource Deck.Brush.Background.Surface}"
+                Visibility="{Binding IsTurnOffDisplayPresetActive, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <StackPanel>
+                <DockPanel LastChildFill="True" Margin="0,0,0,6">
+                    <Path DockPanel.Dock="Left"
+                          Width="14" Height="14" Stretch="Uniform"
+                          Data="{StaticResource Deck.Geometry.Monitor}"
+                          Stroke="{StaticResource Deck.Brush.Brand.Accent}"
+                          StrokeThickness="1.5"
+                          Margin="0,0,6,0"
+                          VerticalAlignment="Center"/>
+                    <TextBlock FontWeight="SemiBold"
+                               FontSize="12.5"
+                               Foreground="{StaticResource Deck.Brush.Text.Primary}"
+                               TextWrapping="Wrap"
+                               Text="화면 끄기 모드가 적용되었습니다" />
+                </DockPanel>
+                <TextBlock Margin="0,2,0,2"
+                           FontSize="11.5"
+                           TextWrapping="Wrap"
+                           Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                           Text="• 실행 시 앱 창이 즉시 닫히며 모니터 화면만 꺼집니다." />
+                <TextBlock Margin="0,2,0,2"
+                           FontSize="11.5"
+                           TextWrapping="Wrap"
+                           Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                           Text="• PC 본체와 핫스팟, Wi-Fi 및 백그라운드 작업은 유지됩니다." />
+                <TextBlock Margin="0,2,0,6"
+                           FontSize="11.5"
+                           TextWrapping="Wrap"
+                           Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                           Text="• 마우스를 움직이거나 키를 누르면 화면이 다시 켜집니다." />
+                <Button Command="{Binding ToggleAdvancedTerminalSettingsCommand}"
+                        HorizontalAlignment="Left"
+                        Padding="10,4"
+                        MinHeight="28"
+                        Width="Auto"
+                        FontSize="11.5"
+                        Style="{StaticResource Deck.SecondaryButtonStyle}"
+                        Content="고급 설정 열기/닫기 ⌵" />
+            </StackPanel>
+        </Border>
+
+        <!-- 블루투스 오디오 연결/해제 카드 -->
+        <Border Margin="0,2,0,4"
+                Style="{StaticResource Deck.InfoPanelBorderStyle}"
+                Visibility="{Binding IsBluetoothPresetActive, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <StackPanel>
+                <TextBlock FontWeight="SemiBold"
+                           Foreground="{StaticResource Deck.Brush.Text.Primary}"
+                           Text="블루투스 오디오 빠른 연결/해제"
+                           TextWrapping="Wrap" />
+                <TextBlock Margin="0,4,0,8"
+                           Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                           Text="외부 프로그램이나 관리자 권한 창 없이 윈도우 내장 블루투스 오디오를 즉시 연결하거나 해제합니다."
+                           TextWrapping="Wrap" />
+                <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                           Text="동작" />
+                <UniformGrid Columns="2" Margin="-3,0,-3,8">
+                    <RadioButton Content="연결 (ON)"
+                                 IsChecked="{Binding IsBluetoothConnectAction, Mode=TwoWay}"
+                                 Style="{StaticResource Deck.SubModeToggleStyle}" />
+                    <RadioButton Content="연결 해제 (OFF)"
+                                 IsChecked="{Binding IsBluetoothDisconnectAction, Mode=TwoWay}"
+                                 Style="{StaticResource Deck.SubModeToggleStyle}" />
+                </UniformGrid>
+                <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                           Text="대상 기기 (MAC 주소 또는 기기 이름)" />
+                <TextBox FontFamily="Cascadia Code, Consolas"
+                         Style="{StaticResource Deck.TextBoxStyle}"
+                         Text="{Binding BluetoothTarget, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="예: E4:92:82:82:D5:9B 또는 WH-1000XM5" />
+                <!-- 감지된 기기 아이콘 미리보기 -->
+                <DockPanel LastChildFill="True" Margin="0,6,0,0"
+                           Visibility="{Binding HasDetectedAudioDeviceIcon, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <Border DockPanel.Dock="Left"
+                            Width="26" Height="26" CornerRadius="6"
+                            Background="{StaticResource Deck.Brush.Background.SurfaceSoft}"
+                            BorderBrush="{StaticResource Deck.Brush.Line.Soft}"
+                            BorderThickness="1"
+                            Margin="0,0,8,0"
+                            VerticalAlignment="Center">
+                        <Image Source="{Binding DetectedAudioDeviceIconResourcePath, Converter={StaticResource Deck.CachedImageSourceConverter}, ConverterParameter=32}"
+                               Stretch="Uniform" Margin="2" />
+                    </Border>
+                    <TextBlock Text="전용 기기 프리셋 아이콘이 슬롯에 자동 적용됩니다"
+                               FontSize="11.5"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                               VerticalAlignment="Center"
+                               TextWrapping="Wrap" />
+                </DockPanel>
+                <WrapPanel Margin="0,8,0,-6">
+                    <Button Margin="0,0,8,6"
+                            Command="{Binding ChooseBluetoothDeviceCommand}"
+                            Style="{StaticResource Deck.ImageActionButtonStyle}"
+                            Content="페어링된 기기 선택" />
+                    <Button Margin="0,0,8,6"
+                            Command="{Binding ToggleAdvancedTerminalSettingsCommand}"
+                            Padding="10,4"
+                            MinHeight="28"
+                            Width="Auto"
+                            FontSize="11.5"
+                            Style="{StaticResource Deck.SecondaryButtonStyle}"
+                            Content="고급 설정 열기/닫기 ⌵" />
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- 타이머 실행 카드 -->
+        <Border Margin="0,2,0,4"
+                Padding="12,10"
+                CornerRadius="12"
+                BorderThickness="1"
+                BorderBrush="{StaticResource Deck.Brush.Line.Soft}"
+                Background="{StaticResource Deck.Brush.Background.Surface}"
+                Visibility="{Binding IsTimerMode, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <StackPanel>
+                <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
+                           Text="⏱️ 타이머 실행 설정" />
+                <TextBlock Text="이 슬롯을 클릭하면 타이머 시간(분/초)을 선택하는 팝업이 표시되며 백그라운드 카운트다운이 즉시 시작됩니다."
+                           Foreground="{StaticResource Deck.Brush.Text.Secondary}"
+                           FontSize="12"
+                           TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

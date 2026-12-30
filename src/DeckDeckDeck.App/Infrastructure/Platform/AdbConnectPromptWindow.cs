@@ -689,6 +689,13 @@ internal sealed class AdbConnectPromptWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Tab && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            SwitchMode(_currentMode == AdbPromptMode.Connect ? AdbPromptMode.Pair : AdbPromptMode.Connect);
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key == Key.Escape)
         {
             DialogResult = false;

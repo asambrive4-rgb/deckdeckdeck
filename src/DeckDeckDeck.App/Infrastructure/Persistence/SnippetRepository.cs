@@ -323,6 +323,43 @@ public sealed class SnippetRepository : ISnippetRepository
         return MoveToContainer(sourceId, source.CategoryId, source.ParentSnippetId, targetSlotKey);
     }
 
+    public Snippet SwapSlots(Guid sourceId, Guid targetId)
+    {
+        if (sourceId == targetId)
+        {
+            throw new InvalidOperationException("같은 항목끼리는 교체할 수 없습니다.");
+        }
+
+        using var dbContext = _dbContextFactory.Create();
+        var source = dbContext.Snippets.First(item => item.Id == sourceId);
+        var target = dbContext.Snippets.First(item => item.Id == targetId);
+
+        if (source.CategoryId != target.CategoryId || source.ParentSnippetId != target.ParentSnippetId)
+        {
+            throw new InvalidOperationException("같은 폴더 안의 항목끼리만 교체할 수 있습니다.");
+        }
+
+        var sourceSlotKey = source.SlotKey;
+        var targetSlotKey = target.SlotKey;
+        var now = DateTime.UtcNow;
+
+        using var transaction = dbContext.Database.BeginTransaction();
+        // UNIQUE 인덱스 충돌을 피하기 위해 임시 슬롯 키를 거쳐 맞바꾼다.
+        source.SlotKey = (SlotKey)(-1);
+        dbContext.SaveChanges();
+
+        target.SlotKey = sourceSlotKey;
+        target.UpdatedAt = now;
+        dbContext.SaveChanges();
+
+        source.SlotKey = targetSlotKey;
+        source.UpdatedAt = now;
+        dbContext.SaveChanges();
+
+        transaction.Commit();
+        return source;
+    }
+
     public SnippetTransferResult CopyToContainer(
         Guid sourceId,
         Guid targetCategoryId,

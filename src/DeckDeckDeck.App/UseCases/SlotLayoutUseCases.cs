@@ -1,4 +1,4 @@
-// 역할: 슬롯의 번호나 위치를 드래그 앤 드롭 등으로 변경할 때 데이터 순서를 안전하게 재배치합니다.
+// 역할: 슬롯의 번호나 위치를 드래그 앤 드롭 등으로 변경할 때 데이터 순서를 안전하게 재배치(이동/교체/덮어쓰기)합니다.
 using DeckDeckDeck.App.Domain;
 using DeckDeckDeck.App.Models;
 using DeckDeckDeck.App.UseCases.Ports;
@@ -89,8 +89,8 @@ public sealed class MoveCategorySlotUseCase
 }
 
 /// <summary>
-/// Moves a snippet between numpad slots inside a category (drag-and-drop).
-/// Occupied targets require explicit overwrite confirmation.
+/// Moves or swaps a snippet between numpad slots inside a category (drag-and-drop).
+/// Occupied targets require explicit conflict resolution (swap or overwrite).
 /// </summary>
 public sealed class MoveSnippetSlotUseCase
 {
@@ -139,14 +139,22 @@ public sealed class MoveSnippetSlotUseCase
         }
 
         var target = snippets.FirstOrDefault(snippet => snippet.SlotKey == request.TargetSlotKey);
-        if (target is not null
-            && target.Id != source.Id
-            && !request.OverwriteConfirmed)
+        if (target is not null && target.Id != source.Id)
         {
-            var descendantCount = target.ActionType == SnippetActionType.Folder
-                ? _snippetRepository.CountDescendants(target.Id)
-                : 0;
-            return MoveSnippetSlotResult.RequiresConfirmation(target.Title, descendantCount);
+            if (request.ConflictResolution == SlotConflictResolution.None)
+            {
+                var descendantCount = target.ActionType == SnippetActionType.Folder
+                    ? _snippetRepository.CountDescendants(target.Id)
+                    : 0;
+                return MoveSnippetSlotResult.RequiresConfirmation(target.Title, descendantCount);
+            }
+
+            if (request.ConflictResolution == SlotConflictResolution.Swap)
+            {
+                var swapped = _snippetRepository.SwapSlots(source.Id, target.Id);
+                _autoBackupRequester?.RequestAutoBackup();
+                return MoveSnippetSlotResult.Success(swapped, wasSwapped: true);
+            }
         }
 
         var sourceEnabled = SlotRules.IsEnabled(
@@ -195,11 +203,18 @@ public sealed record MoveCategorySlotResult(
     public static MoveCategorySlotResult NoOp() => new(true, IsNoOp: true);
 }
 
+public enum SlotConflictResolution
+{
+    None,
+    Swap,
+    Overwrite
+}
+
 public sealed record MoveSnippetSlotRequest(
     Guid CategoryId,
     SlotKey SourceSlotKey,
     SlotKey TargetSlotKey,
-    bool OverwriteConfirmed,
+    SlotConflictResolution ConflictResolution = SlotConflictResolution.None,
     Guid? ParentSnippetId = null);
 
 public sealed record MoveSnippetSlotResult(
@@ -209,9 +224,11 @@ public sealed record MoveSnippetSlotResult(
     bool NeedsOverwriteConfirmation = false,
     string? ExistingTargetName = null,
     bool IsNoOp = false,
-    int ExistingTargetDescendantCount = 0)
+    int ExistingTargetDescendantCount = 0,
+    bool WasSwapped = false)
 {
-    public static MoveSnippetSlotResult Success(Snippet snippet) => new(true, snippet);
+    public static MoveSnippetSlotResult Success(Snippet snippet, bool wasSwapped = false) =>
+        new(true, snippet, WasSwapped: wasSwapped);
     public static MoveSnippetSlotResult Failure(string errorMessage) => new(false, ErrorMessage: errorMessage);
     public static MoveSnippetSlotResult RequiresConfirmation(
         string existingTargetName,

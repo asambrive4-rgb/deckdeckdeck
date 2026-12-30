@@ -69,6 +69,8 @@ public interface ISnippetRepository
 
     SnippetTransferRepositoryResult MoveToSlot(Guid sourceId, SlotKey targetSlotKey);
 
+    Snippet SwapSlots(Guid sourceId, Guid targetId);
+
     SnippetTransferRepositoryResult CopyToContainer(
         Guid sourceId,
         Guid targetCategoryId,
