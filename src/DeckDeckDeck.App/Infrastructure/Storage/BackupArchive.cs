@@ -17,6 +17,9 @@ internal sealed class BackupArchive
     public const string DatabaseEntryName = "launcher.db";
     public const string IconCacheEntryRoot = "icon-cache";
     public const string ImagesEntryRoot = "images";
+    internal const int MaxRestoreEntries = 2000;
+    internal const long MaxRestoreTotalUncompressedBytes = 512L * 1024 * 1024;
+    internal const long MaxSingleEntryBytes = 256L * 1024 * 1024;
 
     public void CreateBackupArchive(
         string backupPath,
@@ -63,6 +66,12 @@ internal sealed class BackupArchive
         try
         {
             using var archive = ZipFile.OpenRead(backupZipPath);
+            if (archive.Entries.Count > MaxRestoreEntries)
+            {
+                return RestoreArchiveResult.Failure("백업 ZIP 안에 파일 항목 수가 너무 많습니다.");
+            }
+
+            long totalExtractedBytes = 0;
             foreach (var entry in archive.Entries)
             {
                 var normalizedEntryName = NormalizeArchiveEntryName(entry.FullName);
@@ -84,7 +93,11 @@ internal sealed class BackupArchive
 
                 if (string.Equals(normalizedEntryName, DatabaseEntryName, StringComparison.OrdinalIgnoreCase))
                 {
-                    ExtractEntryToFile(entry, databasePath, extractedDirectory);
+                    if (!TryExtractEntryBounded(entry, databasePath, extractedDirectory, ref totalExtractedBytes))
+                    {
+                        return RestoreArchiveResult.Failure("백업 ZIP 크기가 허용 범위를 초과했습니다.");
+                    }
+
                     hasDatabase = true;
                     continue;
                 }
@@ -94,7 +107,10 @@ internal sealed class BackupArchive
                     var destinationPath = Path.Combine(
                         extractedDirectory,
                         normalizedEntryName.Replace('/', Path.DirectorySeparatorChar));
-                    ExtractEntryToFile(entry, destinationPath, extractedDirectory);
+                    if (!TryExtractEntryBounded(entry, destinationPath, extractedDirectory, ref totalExtractedBytes))
+                    {
+                        return RestoreArchiveResult.Failure("백업 ZIP 크기가 허용 범위를 초과했습니다.");
+                    }
                 }
             }
         }
@@ -125,15 +141,34 @@ internal sealed class BackupArchive
         }
     }
 
-    private static void ExtractEntryToFile(
+    private static bool TryExtractEntryBounded(
         ZipArchiveEntry entry,
         string destinationPath,
-        string extractedDirectory)
+        string extractedDirectory,
+        ref long totalExtractedBytes)
     {
         var destinationFullPath = Path.GetFullPath(destinationPath);
         EnsurePathInsideDirectory(destinationFullPath, extractedDirectory);
         Directory.CreateDirectory(Path.GetDirectoryName(destinationFullPath)!);
-        entry.ExtractToFile(destinationFullPath, overwrite: false);
+
+        using var input = entry.Open();
+        using var output = new FileStream(destinationFullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        var buffer = new byte[16 * 1024];
+        long entryBytes = 0;
+        int read;
+        while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            entryBytes += read;
+            totalExtractedBytes += read;
+            if (entryBytes > MaxSingleEntryBytes || totalExtractedBytes > MaxRestoreTotalUncompressedBytes)
+            {
+                return false;
+            }
+
+            output.Write(buffer, 0, read);
+        }
+
+        return true;
     }
 
     private static void CreateRestorableDirectoryIfNeeded(string normalizedEntryName, string extractedDirectory)

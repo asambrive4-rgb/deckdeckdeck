@@ -67,14 +67,7 @@ internal sealed class AdbConnectPromptWindow : Window
             BorderThickness = new Thickness(2.5),
             CornerRadius = new CornerRadius(16),
             Padding = new Thickness(20),
-            SnapsToDevicePixels = true,
-            Effect = new DropShadowEffect
-            {
-                BlurRadius = 16,
-                ShadowDepth = 4,
-                Opacity = 0.16,
-                Color = Color.FromRgb(0x1E, 0x1B, 0x18)
-            }
+            SnapsToDevicePixels = true
         };
 
         var rootGrid = new Grid();
@@ -575,10 +568,17 @@ internal sealed class AdbConnectPromptWindow : Window
         }
         else if (e.Key == Key.V && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
         {
-            if (Clipboard.ContainsText())
+            try
             {
-                ApplyPastedCode(Clipboard.GetText());
-                e.Handled = true;
+                if (Clipboard.ContainsText())
+                {
+                    ApplyPastedCode(Clipboard.GetText());
+                    e.Handled = true;
+                }
+            }
+            catch (System.Runtime.InteropServices.COMException)
+            {
+                // 다른 앱이 클립보드를 점유 중인 경우 앱 크래시를 방지한다.
             }
         }
     }

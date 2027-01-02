@@ -28,6 +28,14 @@ public partial class NumpadGridView : UserControl
         InitializeComponent();
         _longPressTimer = new DispatcherTimer { Interval = LongPressDuration };
         _longPressTimer.Tick += OnLongPressElapsed;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        CancelPendingLongPress();
+        ClearDropHighlight();
+        HideGhost();
     }
 
     private void OnPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -345,8 +353,7 @@ public partial class NumpadGridView : UserControl
             BorderBrush = TryFindResource("Deck.Brush.Brand.Accent") as Brush
                 ?? new SolidColorBrush(Color.FromRgb(0xFF, 0xB1, 0x5E)),
             BorderThickness = new Thickness(2),
-            Padding = new Thickness(8),
-            Effect = TryFindResource("Deck.Effect.CardShadow") as System.Windows.Media.Effects.Effect
+            Padding = new Thickness(8)
         };
 
         var stack = new StackPanel();
@@ -410,11 +417,10 @@ public partial class NumpadGridView : UserControl
         _ghostPopup.VerticalOffset = dipPoint.Y + 14;
     }
 
-    private static Point GetMouseScreenPosition()
-    {
-        var point = System.Windows.Forms.Control.MousePosition;
-        return new Point(point.X, point.Y);
-    }
+    private static Point GetMouseScreenPosition() =>
+        Native.User32.GetCursorPos(out var point)
+            ? new Point(point.X, point.Y)
+            : default;
 
     private static bool IsOverEditButton(DependencyObject? source)
     {

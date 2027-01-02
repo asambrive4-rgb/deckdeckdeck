@@ -54,8 +54,16 @@ public sealed class SystemMediaActionGatewayAdapter : IMediaActionGateway
         _ => Win32Constants.VkMediaPlayPause
     };
 
-    private static bool ExecuteModernWithFallback(SnippetMediaCommand command) =>
-        Task.Run(() => ExecuteModernWithFallbackAsync(command, CancellationToken.None)).GetAwaiter().GetResult();
+    private static bool ExecuteModernWithFallback(SnippetMediaCommand command)
+    {
+        // 볼륨 제어는 동기 CoreAudio 호출로 즉시 처리해 불필요한 스레드풀 왕복을 제거한다.
+        if (command is SnippetMediaCommand.Mute or SnippetMediaCommand.VolumeUp or SnippetMediaCommand.VolumeDown)
+        {
+            return TryExecuteCoreAudioVolume(command) || SendVirtualKey(GetVirtualKey(command));
+        }
+
+        return Task.Run(() => ExecuteModernWithFallbackAsync(command, CancellationToken.None)).GetAwaiter().GetResult();
+    }
 
     private static async Task<bool> ExecuteModernWithFallbackAsync(
         SnippetMediaCommand command,

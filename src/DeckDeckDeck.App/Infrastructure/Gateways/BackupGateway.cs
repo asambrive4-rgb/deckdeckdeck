@@ -313,7 +313,30 @@ public sealed class BackupGateway : IBackupGateway
         using var destinationConnection = new SqliteConnection(destinationBuilder.ToString());
         sourceConnection.Open();
         destinationConnection.Open();
+
+        // 원시 연결에도 busy_timeout을 설정해 UI 쓰기 작업과 경합 시 즉시 SQLITE_BUSY로 실패하지 않게 한다.
+        using (var sourcePragma = sourceConnection.CreateCommand())
+        {
+            sourcePragma.CommandText = "PRAGMA busy_timeout = 5000;";
+            sourcePragma.ExecuteNonQuery();
+        }
+
+        using (var destPragma = destinationConnection.CreateCommand())
+        {
+            destPragma.CommandText = "PRAGMA busy_timeout = 5000;";
+            destPragma.ExecuteNonQuery();
+        }
+
         sourceConnection.BackupDatabase(destinationConnection);
+
+        // PC/계정 종속 DPAPI 암호문은 백업 ZIP으로 내보내지 않도록 스냅샷에서 비운다.
+        using (var scrubCommand = destinationConnection.CreateCommand())
+        {
+            scrubCommand.CommandText =
+                "UPDATE Settings SET Value = '' WHERE Key IN ('spotifyAccessToken', 'spotifyRefreshToken');";
+            scrubCommand.ExecuteNonQuery();
+        }
+
         destinationConnection.Close();
         sourceConnection.Close();
 
@@ -335,7 +358,7 @@ public sealed class BackupGateway : IBackupGateway
         return backupPath;
     }
 
-    private static void PruneAutomaticBackups(string backupFolderPath, int retentionCount)
+    private void PruneAutomaticBackups(string backupFolderPath, int retentionCount)
     {
         var backupsToDelete = Directory
             .EnumerateFiles(backupFolderPath, AutomaticBackupSearchPattern)
@@ -345,7 +368,15 @@ public sealed class BackupGateway : IBackupGateway
 
         foreach (var backupPath in backupsToDelete)
         {
-            File.Delete(backupPath);
+            try
+            {
+                File.Delete(backupPath);
+            }
+            catch (Exception ex)
+            {
+                // 오래된 백업 파일 1개가 OneDrive/탐색기에 잠겨 있어도 신규 백업 자체는 성공으로 유지한다.
+                _loggingService?.Log($"Failed to delete old backup '{backupPath}'.", ex);
+            }
         }
     }
 

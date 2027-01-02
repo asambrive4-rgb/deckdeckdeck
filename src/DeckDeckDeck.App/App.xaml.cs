@@ -10,9 +10,6 @@ using DeckDeckDeck.App.UseCases;
 using DeckDeckDeck.App.UseCases.Ports;
 using DeckDeckDeck.App.ViewModels;
 using DeckDeckDeck.App.Views.Imaging;
-using FormsContextMenuStrip = System.Windows.Forms.ContextMenuStrip;
-using FormsNotifyIcon = System.Windows.Forms.NotifyIcon;
-using FormsToolStripMenuItem = System.Windows.Forms.ToolStripMenuItem;
 using DispatcherPriority = System.Windows.Threading.DispatcherPriority;
 
 namespace DeckDeckDeck.App;
@@ -20,7 +17,8 @@ namespace DeckDeckDeck.App;
 public partial class App : Application
 {
     private IAppInstanceCoordinator? _appInstanceCoordinator;
-    private FormsNotifyIcon? _trayIcon;
+    private AppComposition? _composition;
+    private WindowsTrayIcon? _trayIcon;
     private AppIconProvider? _appIconProvider;
     private StartupTimingLog? _startupTiming;
 
@@ -93,17 +91,20 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        var exitLogger = new FileLogger(new AppStoragePaths());
         try
         {
-            new FileLogger(new AppStoragePaths()).Log($"App.OnExit called with exit code: {e.ApplicationExitCode}");
+            exitLogger.Log($"App.OnExit called with exit code: {e.ApplicationExitCode}");
         }
         catch { }
 
         DisposeTrayIcon();
+        _composition?.Dispose();
+        _composition = null;
         _appInstanceCoordinator?.Dispose();
         _appInstanceCoordinator = null;
         _appIconProvider = null;
-        _startupTiming?.FlushAsync(new FileLogger(new AppStoragePaths()));
+        _startupTiming?.Flush(exitLogger);
         _startupTiming = null;
         FileLogger.FlushPending(TimeSpan.FromSeconds(2));
         base.OnExit(e);
@@ -175,6 +176,7 @@ public partial class App : Application
             using (startupTiming.Measure("service composition"))
             {
                 services = AppComposition.CreateFromBootstrap(bootstrap, startupTiming);
+                _composition = services;
             }
 
             MainViewModel viewModel;
@@ -253,19 +255,11 @@ public partial class App : Application
             return;
         }
 
-        var menu = new FormsContextMenuStrip();
-        menu.Items.Add(new FormsToolStripMenuItem("열기", null, (_, _) => ShowMainWindow()));
-        menu.Items.Add(new FormsToolStripMenuItem("종료", null, (_, _) => ExitApplication()));
-
-        _trayIcon = new FormsNotifyIcon
-        {
-            ContextMenuStrip = menu,
-            Icon = iconProvider.CreateTrayIcon(),
-            Text = "DeckDeckDeck 실행 중",
-            Visible = true
-        };
-
-        _trayIcon.DoubleClick += (_, _) => ShowMainWindow();
+        _trayIcon = new WindowsTrayIcon(
+            iconProvider,
+            "DeckDeckDeck 실행 중",
+            ShowMainWindow,
+            ExitApplication);
     }
 
     private static void RegisterThumbnailPrewarm(MainViewModel viewModel)
@@ -403,9 +397,6 @@ public partial class App : Application
 
         try
         {
-            _trayIcon.Visible = false;
-            _trayIcon.ContextMenuStrip?.Dispose();
-            _trayIcon.Icon?.Dispose();
             _trayIcon.Dispose();
         }
         catch

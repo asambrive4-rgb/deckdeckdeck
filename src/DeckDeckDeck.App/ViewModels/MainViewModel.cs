@@ -10,7 +10,7 @@ using DeckDeckDeck.App.UseCases.Ports;
 
 namespace DeckDeckDeck.App.ViewModels;
 
-public sealed class MainViewModel : ObservableObject, IDisposable
+public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
     private IAutoBackupCoordinator? _autoBackupCoordinator;
     private MainViewModelNavigator _navigator = null!;
@@ -18,25 +18,55 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private LoadDirectHotkeyRegistrationsUseCase _loadDirectHotkeyRegistrationsUseCase = null!;
     private ResolveExecutableHotkeyActionUseCase _resolveExecutableHotkeyActionUseCase = null!;
     private ResolveCategoryHotkeyUseCase _resolveCategoryHotkeyUseCase = null!;
-    private ILoadSettingsUseCase _loadSettingsUseCase = null!;
+    private ISettingsRepository _settingsRepository = null!;
     private SaveWindowPlacementUseCase _saveWindowPlacementUseCase = null!;
-    private IBluetoothAudioStatusUseCase _bluetoothAudioStatusUseCase = null!;
+    private BluetoothAudioStatusUseCase _bluetoothAudioStatusUseCase = null!;
     private IAppLogger? _loggingService;
     private object? _currentViewModel;
     private string _statusMessage = "준비됨.";
+
+    [ObservableProperty]
     private string _toastMessage = string.Empty;
+
+    [ObservableProperty]
     private bool _isToastVisible;
+
+    [ObservableProperty]
     private bool _isToastError;
+
+    [ObservableProperty]
     private string _topBarStatusMessage = BluetoothAudioStatusRules.LoadingText;
+
+    [ObservableProperty]
     private string _topBarStatusToolTip = BluetoothAudioStatusRules.LoadingToolTip;
+
+    [ObservableProperty]
     private string _topBarDeviceName = BluetoothAudioStatusRules.LoadingText;
+
+    [ObservableProperty]
     private int? _topBarBatteryPercent;
+
+    [ObservableProperty]
     private string _topBarBatteryText = string.Empty;
+
+    [ObservableProperty]
     private bool _hasTopBarBattery;
+
+    [ObservableProperty]
     private bool _isTopBarBatteryLow;
+
+    [ObservableProperty]
     private BluetoothDeviceCategory _topBarDeviceCategory = BluetoothDeviceCategory.Unknown;
+
+    [ObservableProperty]
     private bool _isTopBarDeviceConnected;
+
+    [ObservableProperty]
     private bool _isBluetoothMenuOpen;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAutoDeviceSelected))]
+    [NotifyPropertyChangedFor(nameof(ShowTopBarDisconnectedTag))]
     private string? _selectedBluetoothDeviceName;
     private CancellationTokenSource? _bluetoothStatusCancellation;
     private CancellationTokenSource? _bluetoothDebounceCancellation;
@@ -92,100 +122,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    public string ToastMessage
+    partial void OnIsBluetoothMenuOpenChanged(bool value)
     {
-        get => _toastMessage;
-        private set => SetProperty(ref _toastMessage, value);
-    }
-
-    public bool IsToastVisible
-    {
-        get => _isToastVisible;
-        private set => SetProperty(ref _isToastVisible, value);
-    }
-
-    public bool IsToastError
-    {
-        get => _isToastError;
-        private set => SetProperty(ref _isToastError, value);
-    }
-
-    public string TopBarStatusMessage
-    {
-        get => _topBarStatusMessage;
-        private set => SetProperty(ref _topBarStatusMessage, value);
-    }
-
-    public string TopBarStatusToolTip
-    {
-        get => _topBarStatusToolTip;
-        private set => SetProperty(ref _topBarStatusToolTip, value);
-    }
-
-    public string TopBarDeviceName
-    {
-        get => _topBarDeviceName;
-        private set => SetProperty(ref _topBarDeviceName, value);
-    }
-
-    public int? TopBarBatteryPercent
-    {
-        get => _topBarBatteryPercent;
-        private set => SetProperty(ref _topBarBatteryPercent, value);
-    }
-
-    public string TopBarBatteryText
-    {
-        get => _topBarBatteryText;
-        private set => SetProperty(ref _topBarBatteryText, value);
-    }
-
-    public bool HasTopBarBattery
-    {
-        get => _hasTopBarBattery;
-        private set => SetProperty(ref _hasTopBarBattery, value);
-    }
-
-    public bool IsTopBarBatteryLow
-    {
-        get => _isTopBarBatteryLow;
-        private set => SetProperty(ref _isTopBarBatteryLow, value);
-    }
-
-    public BluetoothDeviceCategory TopBarDeviceCategory
-    {
-        get => _topBarDeviceCategory;
-        private set => SetProperty(ref _topBarDeviceCategory, value);
-    }
-
-    public bool IsTopBarDeviceConnected
-    {
-        get => _isTopBarDeviceConnected;
-        private set => SetProperty(ref _isTopBarDeviceConnected, value);
-    }
-
-    public bool IsBluetoothMenuOpen
-    {
-        get => _isBluetoothMenuOpen;
-        set
+        if (value)
         {
-            if (SetProperty(ref _isBluetoothMenuOpen, value) && value)
-            {
-                _ = RefreshBluetoothDeviceListAsync();
-            }
-        }
-    }
-
-    public string? SelectedBluetoothDeviceName
-    {
-        get => _selectedBluetoothDeviceName;
-        private set
-        {
-            if (SetProperty(ref _selectedBluetoothDeviceName, value))
-            {
-                OnPropertyChanged(nameof(IsAutoDeviceSelected));
-                OnPropertyChanged(nameof(ShowTopBarDisconnectedTag));
-            }
+            _ = RefreshBluetoothDeviceListAsync();
         }
     }
 
@@ -223,6 +164,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _ => null
     };
 
+    private int _viewCacheInvalidationVersion;
+
+    public int ViewCacheInvalidationVersion
+    {
+        get => _viewCacheInvalidationVersion;
+        private set => SetProperty(ref _viewCacheInvalidationVersion, value);
+    }
+
     public bool ShowTopBarBackButton => TopBarBackCommand is not null;
     public bool ShowTopBarSettingsButton => TopBarSettingsCommand is not null;
     public bool ShowTopBarBluetoothButton => CurrentViewModel is HomeViewModel or CategoryViewModel;
@@ -232,7 +181,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public event EventHandler? DirectHotkeysChanged;
     public event EventHandler? DirectHotkeyCaptureStateChanged;
 
-    public AppSettings LoadSettings() => _loadSettingsUseCase.Execute();
+    public AppSettings LoadSettings() => _settingsRepository.Load();
 
     public void Dispose()
     {
@@ -241,18 +190,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _disposed = true;
         (_currentViewModel as IViewDeactivationHandler)?.OnDeactivated();
         _bluetoothAudioStatusUseCase.StatusInvalidated -= OnBluetoothStatusInvalidated;
-        var debounceCancellation = Interlocked.Exchange(ref _bluetoothDebounceCancellation, null);
-        debounceCancellation?.Cancel();
-        debounceCancellation?.Dispose();
-        var cancellation = Interlocked.Exchange(ref _bluetoothStatusCancellation, null);
-        cancellation?.Cancel();
-        cancellation?.Dispose();
-        var deviceListCancellation = Interlocked.Exchange(ref _bluetoothDeviceListCancellation, null);
-        deviceListCancellation?.Cancel();
-        deviceListCancellation?.Dispose();
-        var toastCancellation = Interlocked.Exchange(ref _toastDismissCancellation, null);
-        toastCancellation?.Cancel();
-        toastCancellation?.Dispose();
+        // 진행 중인 비동기 작업이 자신의 CancellationTokenSource를 finally에서 단독 해제하도록 여기서는 Cancel만 호출한다.
+        CancelSafely(Interlocked.Exchange(ref _bluetoothDebounceCancellation, null));
+        CancelSafely(Interlocked.Exchange(ref _bluetoothStatusCancellation, null));
+        CancelSafely(Interlocked.Exchange(ref _bluetoothDeviceListCancellation, null));
+        CancelSafely(Interlocked.Exchange(ref _toastDismissCancellation, null));
         _bluetoothAudioStatusUseCase.Dispose();
         (_autoBackupCoordinator as IDisposable)?.Dispose();
     }
@@ -359,22 +301,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         var requestVersion = Interlocked.Increment(ref _bluetoothDeviceListRequestVersion);
         var cancellation = new CancellationTokenSource();
-        var previousCancellation = Interlocked.Exchange(ref _bluetoothDeviceListCancellation, cancellation);
-        try
-        {
-            previousCancellation?.Cancel();
-            previousCancellation?.Dispose();
-        }
-        catch (ObjectDisposedException)
-        {
-            // 이전 목록 조회가 이미 종료된 경우
-        }
+        var token = cancellation.Token;
+        CancelSafely(Interlocked.Exchange(ref _bluetoothDeviceListCancellation, cancellation));
 
         try
         {
-            var items = await _bluetoothAudioStatusUseCase.GetPairedDevicesAsync();
+            var items = await _bluetoothAudioStatusUseCase.GetPairedDevicesAsync(token);
             if (_disposed
-                || cancellation.IsCancellationRequested
+                || token.IsCancellationRequested
                 || requestVersion != Interlocked.Read(ref _bluetoothDeviceListRequestVersion))
             {
                 return;
@@ -403,7 +337,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 _synchronizationContext.Post(_ => UpdateList(), null);
             }
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             // 최신 기기 목록 조회 요청이 상태를 이어받음
         }
@@ -455,18 +389,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         var requestVersion = Interlocked.Increment(ref _bluetoothStatusRequestVersion);
         var cancellation = new CancellationTokenSource();
-        var previousCancellation = Interlocked.Exchange(ref _bluetoothStatusCancellation, cancellation);
-        previousCancellation?.Cancel();
-        previousCancellation?.Dispose();
+        var token = cancellation.Token;
+        CancelSafely(Interlocked.Exchange(ref _bluetoothStatusCancellation, cancellation));
 
         try
         {
             var presentation = await _bluetoothAudioStatusUseCase.GetPresentationAsync(
                 SelectedBluetoothDeviceName,
-                cancellation.Token);
+                token);
 
             if (_disposed
-                || cancellation.IsCancellationRequested
+                || token.IsCancellationRequested
                 || requestVersion != Interlocked.Read(ref _bluetoothStatusRequestVersion))
             {
                 return;
@@ -474,7 +407,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
             ApplyBluetoothPresentation(presentation);
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             // Newer refresh owns the state.
         }
@@ -518,26 +451,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
 
         var nextDebounce = new CancellationTokenSource();
-        var previous = Interlocked.Exchange(ref _bluetoothDebounceCancellation, nextDebounce);
-        try
-        {
-            previous?.Cancel();
-            previous?.Dispose();
-        }
-        catch (ObjectDisposedException)
-        {
-            // Previous debounce already finished.
-        }
+        CancelSafely(Interlocked.Exchange(ref _bluetoothDebounceCancellation, nextDebounce));
 
         _ = DebounceRefreshAsync(nextDebounce, delay);
     }
 
     private async Task DebounceRefreshAsync(CancellationTokenSource debounceCts, TimeSpan delay)
     {
+        var token = debounceCts.Token;
         try
         {
-            await Task.Delay(delay, debounceCts.Token);
-            if (_disposed || debounceCts.IsCancellationRequested)
+            await Task.Delay(delay, token);
+            if (_disposed || token.IsCancellationRequested)
             {
                 return;
             }
@@ -621,12 +546,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         IsToastVisible = true;
 
         var cts = new CancellationTokenSource();
-        var previous = Interlocked.Exchange(ref _toastDismissCancellation, cts);
-        previous?.Cancel();
-        previous?.Dispose();
+        CancelSafely(Interlocked.Exchange(ref _toastDismissCancellation, cts));
 
         if (ToastDuration <= TimeSpan.Zero)
         {
+            cts.Dispose();
             return;
         }
 
@@ -635,44 +559,64 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private async Task DismissToastAfterDelayAsync(CancellationTokenSource cts)
     {
+        var token = cts.Token;
         try
         {
-            await Task.Delay(ToastDuration, cts.Token).ConfigureAwait(false);
+            await Task.Delay(ToastDuration, token).ConfigureAwait(false);
+            if (_disposed || token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            void Hide()
+            {
+                if (!_disposed && ReferenceEquals(_toastDismissCancellation, cts))
+                {
+                    IsToastVisible = false;
+                }
+            }
+
+            if (_synchronizationContext is not null)
+            {
+                _synchronizationContext.Post(_ => Hide(), null);
+            }
+            else
+            {
+                Hide();
+            }
         }
         catch (OperationCanceledException)
         {
-            return;
+            // Newer toast superseded this timer.
         }
-
-        if (_disposed || cts.IsCancellationRequested)
+        finally
         {
-            return;
-        }
-
-        void Hide()
-        {
-            if (!_disposed && ReferenceEquals(_toastDismissCancellation, cts))
-            {
-                IsToastVisible = false;
-            }
-        }
-
-        if (_synchronizationContext is not null)
-        {
-            _synchronizationContext.Post(_ => Hide(), null);
-        }
-        else
-        {
-            Hide();
+            Interlocked.CompareExchange(ref _toastDismissCancellation, null, cts);
+            cts.Dispose();
         }
     }
 
     private void DismissToast()
     {
-        var previous = Interlocked.Exchange(ref _toastDismissCancellation, null);
-        previous?.Cancel();
-        previous?.Dispose();
+        CancelSafely(Interlocked.Exchange(ref _toastDismissCancellation, null));
         IsToastVisible = false;
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Owning task already completed and disposed the token source.
+        }
     }
 
     private static bool IsErrorStatusMessage(string message) =>
@@ -704,7 +648,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         MainViewModelDependencies dependencies,
         MainViewModelCallbacks callbacks)
     {
-        _loadSettingsUseCase = dependencies.LoadSettingsUseCase;
+        _settingsRepository = dependencies.SettingsRepository;
         _saveWindowPlacementUseCase = dependencies.SaveWindowPlacementUseCase;
         _resolveCategoryHotkeyUseCase = dependencies.ResolveCategoryHotkeyUseCase;
         _loadDirectHotkeyRegistrationsUseCase = dependencies.LoadDirectHotkeyRegistrationsUseCase;
@@ -713,7 +657,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _autoBackupCoordinator = dependencies.AutoBackupCoordinator;
         _bluetoothAudioStatusUseCase = dependencies.BluetoothAudioStatusUseCase;
 
-        _selectedBluetoothDeviceName = _bluetoothAudioStatusUseCase.GetPreferredDeviceName();
+        SelectedBluetoothDeviceName = _bluetoothAudioStatusUseCase.GetPreferredDeviceName();
 
         ToggleBluetoothMenuCommand = new RelayCommand(ToggleBluetoothMenu);
         SelectBluetoothDeviceCommand = new RelayCommand<string?>(SelectBluetoothDevice);
@@ -733,7 +677,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             msg => StatusMessage = msg,
             callbacks.EnterEditMode,
             NotifyDirectHotkeysChanged,
-            NotifyDirectHotkeyCaptureStateChanged);
+            NotifyDirectHotkeyCaptureStateChanged,
+            () => ViewCacheInvalidationVersion++);
 
         _bluetoothAudioStatusUseCase.StatusInvalidated += OnBluetoothStatusInvalidated;
         _bluetoothAudioStatusUseCase.StartMonitoring();

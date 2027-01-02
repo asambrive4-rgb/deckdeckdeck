@@ -25,6 +25,7 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
     private readonly Dictionary<uint, SlotKey> _hookFallbackHotkeysByVirtualKey = new();
     private readonly HashSet<uint> _hookFallbackKeysDown = [];
     private readonly HashSet<int> _registeredIds = [];
+    private readonly object _hookStateLock = new();
     private readonly object _homeLongPressLock = new();
     private readonly TimeSpan _homeLongPressThreshold;
     private readonly TimeSpan _homeLongPressPollInterval;
@@ -32,7 +33,7 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private CancellationTokenSource? _homeLongPressCancellation;
     private bool _suppressHomeHotkeyUntilRelease;
-    private bool _sessionSwitchSubscribed;
+    private bool _systemEventsSubscribed;
     private User32.LowLevelKeyboardProc? _keyboardHookCallback;
     private IntPtr _keyboardHookHandle;
     private HwndSource? _source;
@@ -121,7 +122,11 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
         _registeredIds.Clear();
         _hotkeysById.Clear();
         _hookFallbackHotkeysByVirtualKey.Clear();
-        _hookFallbackKeysDown.Clear();
+        lock (_hookStateLock)
+        {
+            _hookFallbackKeysDown.Clear();
+        }
+
         CancelHomeLongPressTracking();
 
         if (_keyboardHookHandle != IntPtr.Zero)
@@ -143,24 +148,42 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
 
     private void SubscribeSessionSwitch()
     {
-        if (_sessionSwitchSubscribed)
+        if (_systemEventsSubscribed)
         {
             return;
         }
 
-        SystemEvents.SessionSwitch += OnSessionSwitch;
-        _sessionSwitchSubscribed = true;
+        try
+        {
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            _systemEventsSubscribed = true;
+        }
+        catch
+        {
+            // 시스템 이벤트 구독 실패는 기본 단축키 동작을 막지 않는다.
+        }
     }
 
     private void UnsubscribeSessionSwitch()
     {
-        if (!_sessionSwitchSubscribed)
+        if (!_systemEventsSubscribed)
         {
             return;
         }
 
-        SystemEvents.SessionSwitch -= OnSessionSwitch;
-        _sessionSwitchSubscribed = false;
+        try
+        {
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _systemEventsSubscribed = false;
+        }
     }
 
     private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
@@ -168,9 +191,21 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
         ResetTransientKeyState();
     }
 
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode is PowerModes.Suspend or PowerModes.Resume)
+        {
+            ResetTransientKeyState();
+        }
+    }
+
     internal void ResetTransientKeyState()
     {
-        _hookFallbackKeysDown.Clear();
+        lock (_hookStateLock)
+        {
+            _hookFallbackKeysDown.Clear();
+        }
+
         CancelHomeLongPressTracking();
     }
 
@@ -228,21 +263,28 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
 
     private IntPtr KeyboardHookProc(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode < 0)
+        try
         {
-            return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
-        }
+            if (nCode < 0)
+            {
+                return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+            }
 
-        var message = wParam.ToInt32();
-        var keyboardInput = Marshal.PtrToStructure<User32.KeyboardLowLevelHookStruct>(lParam);
-        if ((keyboardInput.Flags & Win32Constants.LlkHfInjected) != 0)
-        {
-            return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
-        }
+            var message = wParam.ToInt32();
+            var keyboardInput = Marshal.PtrToStructure<User32.KeyboardLowLevelHookStruct>(lParam);
+            if ((keyboardInput.Flags & Win32Constants.LlkHfInjected) != 0)
+            {
+                return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+            }
 
-        if (HandleHookFallbackKeyEvent(message, keyboardInput.VirtualKeyCode))
+            if (HandleHookFallbackKeyEvent(message, keyboardInput.VirtualKeyCode))
+            {
+                return new IntPtr(1);
+            }
+        }
+        catch
         {
-            return new IntPtr(1);
+            // 저수준 훅 콜백에서 예외가 전파되면 훅 체인이 손상되거나 OS가 훅을 강제 해제하므로 반드시 다음 훅으로 넘긴다.
         }
 
         return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
@@ -252,14 +294,17 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
     {
         if (message is Win32Constants.WmKeyup or Win32Constants.WmSyskeyup)
         {
-            _hookFallbackKeysDown.Remove(virtualKey);
-            if (IsControlVirtualKey(virtualKey))
+            lock (_hookStateLock)
             {
-                // Ctrl 키가 올라오면 모든 보조 단축키 조합이 끝나므로, 누락된 키업으로 인한 고착 상태를 함께 정리한다.
-                _hookFallbackKeysDown.Clear();
-                CancelHomeLongPressTracking();
+                _hookFallbackKeysDown.Remove(virtualKey);
+                if (IsControlVirtualKey(virtualKey))
+                {
+                    // Ctrl 키가 올라오면 모든 보조 단축키 조합이 끝나므로, 누락된 키업으로 인한 고착 상태를 함께 정리한다.
+                    _hookFallbackKeysDown.Clear();
+                }
             }
-            else if (virtualKey == Win32Constants.VkNumpad0)
+
+            if (IsControlVirtualKey(virtualKey) || virtualKey == Win32Constants.VkNumpad0)
             {
                 CancelHomeLongPressTracking();
             }
@@ -271,13 +316,23 @@ public sealed class GlobalHotkeyRegistrar : IDisposable
         {
             if (!_isKeyDown(Win32Constants.VkControl))
             {
-                _hookFallbackKeysDown.Clear();
+                lock (_hookStateLock)
+                {
+                    _hookFallbackKeysDown.Clear();
+                }
+
                 return false;
             }
 
             if (TryGetHookFallbackSlotKey(virtualKey, out var slotKey))
             {
-                if (_hookFallbackKeysDown.Add(virtualKey))
+                bool shouldRaise;
+                lock (_hookStateLock)
+                {
+                    shouldRaise = _hookFallbackKeysDown.Add(virtualKey);
+                }
+
+                if (shouldRaise)
                 {
                     RaiseHotkeyPressed(slotKey);
                 }

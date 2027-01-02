@@ -122,7 +122,13 @@ public sealed class SettingsRepository : ISettingsRepository
 
     public void Save(AppSettings settings)
     {
-        KeyValuePair<string, string>[] values =
+        // 복호화 실패 상태에서 일반 설정을 저장할 때 DB의 원본 DPAPI 토큰 암호문을 빈 값으로 덮어쓰지 않는다.
+        var preserveCorruptedTokens = settings.SpotifyTokenDecryptionFailed
+            && string.IsNullOrWhiteSpace(settings.SpotifyAccessToken)
+            && string.IsNullOrWhiteSpace(settings.SpotifyRefreshToken)
+            && !string.IsNullOrWhiteSpace(settings.SpotifyClientId);
+
+        List<KeyValuePair<string, string>> values =
         [
             new(SettingsKeys.BringWindowToFrontOnHotkey, settings.BringWindowToFrontOnHotkey.ToString()),
             new(SettingsKeys.AutoHideAfterPaste, settings.AutoHideAfterPaste.ToString()),
@@ -132,8 +138,6 @@ public sealed class SettingsRepository : ISettingsRepository
             new(SettingsKeys.AutoBackupRetentionCount, settings.AutoBackupRetentionCount.ToString()),
             new(SettingsKeys.LastBackupCreatedAt, SettingsValueParser.FormatNullableDateTimeOffset(settings.LastBackupCreatedAt)),
             new(SettingsKeys.SpotifyClientId, settings.SpotifyClientId),
-            new(SettingsKeys.SpotifyAccessToken, ProtectedSettingValueCodec.Protect(settings.SpotifyAccessToken)),
-            new(SettingsKeys.SpotifyRefreshToken, ProtectedSettingValueCodec.Protect(settings.SpotifyRefreshToken)),
             new(SettingsKeys.SpotifyTokenExpiresAt, SettingsValueParser.FormatNullableDateTimeOffset(settings.SpotifyTokenExpiresAt)),
             new(SettingsKeys.SpotifyConnectedUserDisplayName, settings.SpotifyConnectedUserDisplayName),
             new(SettingsKeys.HomeHotkey, settings.HomeHotkey),
@@ -146,6 +150,12 @@ public sealed class SettingsRepository : ISettingsRepository
                 SettingsKeys.RecentRemoteInstallProjects,
                 Domain.RemoteInstallRules.SerializeRecentProjectPaths(settings.RecentRemoteInstallProjects))
         ];
+
+        if (!preserveCorruptedTokens)
+        {
+            values.Add(new(SettingsKeys.SpotifyAccessToken, ProtectedSettingValueCodec.Protect(settings.SpotifyAccessToken)));
+            values.Add(new(SettingsKeys.SpotifyRefreshToken, ProtectedSettingValueCodec.Protect(settings.SpotifyRefreshToken)));
+        }
 
         lock (_settingsLock)
         {

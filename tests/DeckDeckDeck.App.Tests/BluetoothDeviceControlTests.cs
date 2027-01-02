@@ -561,6 +561,282 @@ public sealed class BluetoothDeviceControlTests
         Assert.Contains(false, lifecycleEvents);
     }
 
+    [Fact]
+    public async Task Connect_SwitchesDefaultAudioOutput_WhenConnectedButNotDefault()
+    {
+        const ulong testAddress = 0xE4928282D59B;
+        var audioActive = false;
+        var isDefault = false;
+        var switchCalls = 0;
+
+        var gateway = new WindowsBluetoothDeviceControlGateway(
+            getInstalledServices: _ => new HashSet<Guid>(),
+            setServiceState: (_, _, _) => 0,
+            findDeviceAddressByName: _ => testAddress,
+            tryKsControl: (_, connect) =>
+            {
+                if (connect) audioActive = true;
+                return new BluetoothKsControlAttemptResult(true, true, 0, 1);
+            },
+            tryRadioDisconnect: _ => false,
+            probeLiveStateAsync: (_, _) => Task.FromResult(new BluetoothDeviceLiveState(
+                HasAudioEndpoint: true,
+                IsAudioActive: audioActive,
+                IsTransportConnected: audioActive,
+                HasStereoEndpoint: true,
+                IsStereoAudioActive: audioActive,
+                IsDefaultAudioEndpoint: isDefault)),
+            trySetDefaultAudioEndpoint: _ =>
+            {
+                switchCalls++;
+                isDefault = true;
+                return true;
+            });
+
+        var result = await gateway.TryControlAsync(new BluetoothAudioCommand(BluetoothAudioActionKind.Connect, "E4:92:82:82:D5:9B"));
+
+        Assert.True(result);
+        Assert.Equal(1, switchCalls);
+        Assert.True(isDefault);
+    }
+
+    [Fact]
+    public async Task Connect_WhenAlreadyConnectedButNotDefault_SwitchesDefaultAudioOutput()
+    {
+        const ulong testAddress = 0xE4928282D59B;
+        var isDefault = false;
+        var ksCalls = 0;
+        var switchCalls = 0;
+
+        var gateway = new WindowsBluetoothDeviceControlGateway(
+            getInstalledServices: _ => new HashSet<Guid>(),
+            setServiceState: (_, _, _) => 0,
+            findDeviceAddressByName: _ => testAddress,
+            tryKsControl: (_, _) => { ksCalls++; return new BluetoothKsControlAttemptResult(true, true, 0, 1); },
+            tryRadioDisconnect: _ => false,
+            probeLiveStateAsync: (_, _) => Task.FromResult(new BluetoothDeviceLiveState(
+                HasAudioEndpoint: true,
+                IsAudioActive: true,
+                IsTransportConnected: true,
+                HasStereoEndpoint: true,
+                IsStereoAudioActive: true,
+                IsDefaultAudioEndpoint: isDefault)),
+            trySetDefaultAudioEndpoint: _ =>
+            {
+                switchCalls++;
+                isDefault = true;
+                return true;
+            });
+
+        var result = await gateway.TryControlAsync(new BluetoothAudioCommand(BluetoothAudioActionKind.Connect, "E4:92:82:82:D5:9B"));
+
+        Assert.True(result);
+        Assert.Equal(0, ksCalls);
+        Assert.Equal(1, switchCalls);
+        Assert.True(isDefault);
+    }
+
+    [Fact]
+    public async Task Connect_WaitsForA2dpStereo_WhenOnlyHandsFreeIsActive()
+    {
+        const ulong testAddress = 0xE4928282D59B;
+        var probeCount = 0;
+        var switchedWhileStereoInactive = false;
+        var switchCalls = 0;
+
+        var gateway = new WindowsBluetoothDeviceControlGateway(
+            getInstalledServices: _ => new HashSet<Guid>(),
+            setServiceState: (_, _, _) => 0,
+            findDeviceAddressByName: _ => testAddress,
+            tryKsControl: (_, _) => new BluetoothKsControlAttemptResult(true, true, 0, 1),
+            tryRadioDisconnect: _ => false,
+            probeLiveStateAsync: (_, _) =>
+            {
+                var n = Interlocked.Increment(ref probeCount);
+                // 1: 초기 미연결, 2: HFP만 먼저 활성, 3+: A2DP 스테레오 활성
+                var hfpOnly = n == 2;
+                var stereoReady = n >= 3;
+                return Task.FromResult(new BluetoothDeviceLiveState(
+                    HasAudioEndpoint: true,
+                    IsAudioActive: hfpOnly || stereoReady,
+                    IsTransportConnected: hfpOnly || stereoReady,
+                    HasStereoEndpoint: true,
+                    IsStereoAudioActive: stereoReady,
+                    IsDefaultAudioEndpoint: false));
+            },
+            trySetDefaultAudioEndpoint: _ =>
+            {
+                switchCalls++;
+                if (Volatile.Read(ref probeCount) < 3)
+                {
+                    switchedWhileStereoInactive = true;
+                }
+
+                return true;
+            });
+
+        var result = await gateway.TryControlAsync(new BluetoothAudioCommand(BluetoothAudioActionKind.Connect, "E4:92:82:82:D5:9B"));
+
+        Assert.True(result);
+        Assert.False(switchedWhileStereoInactive);
+        Assert.True(switchCalls >= 1);
+    }
+
+    [Fact]
+    public async Task Connect_WhenKsAcceptedButTimesOut_DoesNotCallDestructiveDisable()
+    {
+        const ulong testAddress = 0xE4928282D59B;
+        var serviceCalls = new List<(Guid Guid, bool Enable)>();
+
+        var gateway = new WindowsBluetoothDeviceControlGateway(
+            getInstalledServices: _ => new HashSet<Guid> { WindowsBluetoothDeviceControlGateway.AudioSinkServiceClassGuid },
+            setServiceState: (_, guid, enable) =>
+            {
+                serviceCalls.Add((guid, enable));
+                return 0;
+            },
+            findDeviceAddressByName: _ => testAddress,
+            tryKsControl: (_, _) => new BluetoothKsControlAttemptResult(true, true, 0, 1),
+            tryRadioDisconnect: _ => false,
+            probeLiveStateAsync: (_, _) => Task.FromResult(new BluetoothDeviceLiveState(true, false, false)));
+
+        var result = await gateway.TryControlAsync(new BluetoothAudioCommand(BluetoothAudioActionKind.Connect, "E4:92:82:82:D5:9B"));
+
+        Assert.False(result);
+        Assert.Empty(serviceCalls);
+    }
+
+    [Fact]
+    public async Task Disconnect_WhenAudioStopsWhileTransportLingers_SkipsDestructiveServiceDisable()
+    {
+        const ulong testAddress = 0xE4928282D59B;
+        var audioActive = true;
+        var serviceCalls = 0;
+
+        var gateway = new WindowsBluetoothDeviceControlGateway(
+            getInstalledServices: _ => new HashSet<Guid>
+            {
+                WindowsBluetoothDeviceControlGateway.AudioSinkServiceClassGuid,
+                WindowsBluetoothDeviceControlGateway.HandsfreeServiceClassGuid
+            },
+            setServiceState: (_, _, _) => { serviceCalls++; return 0; },
+            findDeviceAddressByName: _ => testAddress,
+            tryKsControl: (_, connect) =>
+            {
+                if (!connect) audioActive = false;
+                return new BluetoothKsControlAttemptResult(true, true, 0, 1);
+            },
+            tryRadioDisconnect: _ => false,
+            probeLiveStateAsync: (_, _) => Task.FromResult(new BluetoothDeviceLiveState(
+                HasAudioEndpoint: true,
+                IsAudioActive: audioActive,
+                IsTransportConnected: true)));
+
+        var result = await gateway.TryControlAsync(new BluetoothAudioCommand(BluetoothAudioActionKind.Disconnect, "E4:92:82:82:D5:9B"));
+
+        Assert.True(result);
+        Assert.Equal(0, serviceCalls);
+    }
+
+    [Fact]
+    public async Task ConcurrentCommandsForDifferentDevices_CancelPreviousAndSerializeExecution()
+    {
+        const ulong deviceA = 0xE4928282D59B;
+        const ulong deviceB = 0xAC800A20CBAF;
+        var activeCount = 0;
+        var maxConcurrent = 0;
+        var firstEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var gateway = new WindowsBluetoothDeviceControlGateway(
+            getInstalledServices: _ => new HashSet<Guid>(),
+            setServiceState: (_, _, _) => 0,
+            findDeviceAddressByName: _ => null,
+            tryKsControl: (addr, _) =>
+            {
+                var current = Interlocked.Increment(ref activeCount);
+                maxConcurrent = Math.Max(maxConcurrent, current);
+                try
+                {
+                    if (addr == deviceA)
+                    {
+                        firstEntered.TrySetResult(true);
+                    }
+
+                    return new BluetoothKsControlAttemptResult(true, true, 0, 1);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref activeCount);
+                }
+            },
+            tryRadioDisconnect: _ => false,
+            probeLiveStateAsync: (addr, _) => Task.FromResult(new BluetoothDeviceLiveState(
+                HasAudioEndpoint: true,
+                IsAudioActive: addr == deviceB,
+                IsTransportConnected: addr == deviceB)),
+            delayAsync: (_, ct) => Task.Delay(TimeSpan.FromMilliseconds(60), ct));
+
+        var firstTask = gateway.TryControlAsync(new BluetoothAudioCommand(BluetoothAudioActionKind.Connect, "E4:92:82:82:D5:9B"));
+        await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        var secondTask = gateway.TryControlAsync(new BluetoothAudioCommand(BluetoothAudioActionKind.Connect, "AC:80:0A:20:CB:AF"));
+
+        var firstResult = await firstTask;
+        var secondResult = await secondTask;
+
+        Assert.False(firstResult);
+        Assert.True(secondResult);
+        Assert.Equal(1, maxConcurrent);
+    }
+
+    [Fact]
+    public async Task Connect_FallbackResetCancelledDuringDelay_ReEnablesAudioSink()
+    {
+        const ulong testAddress = 0xE4928282D59B;
+        var serviceCalls = new List<(Guid Guid, bool Enable)>();
+        var enteredDelay = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource();
+
+        var gateway = new WindowsBluetoothDeviceControlGateway(
+            getInstalledServices: _ => new HashSet<Guid> { WindowsBluetoothDeviceControlGateway.AudioSinkServiceClassGuid },
+            setServiceState: (_, guid, enable) =>
+            {
+                serviceCalls.Add((guid, enable));
+                return 0;
+            },
+            findDeviceAddressByName: _ => testAddress,
+            tryKsControl: (_, _) => BluetoothKsControlAttemptResult.NoEndpoint,
+            tryRadioDisconnect: _ => false,
+            probeLiveStateAsync: (_, _) => Task.FromResult(new BluetoothDeviceLiveState(false, false, false)),
+            delayAsync: async (_, ct) =>
+            {
+                enteredDelay.TrySetResult(true);
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            });
+
+        var connectTask = gateway.TryControlAsync(new BluetoothAudioCommand(BluetoothAudioActionKind.Connect, "E4:92:82:82:D5:9B"), cts.Token);
+        await enteredDelay.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        cts.Cancel();
+
+        Assert.False(await connectTask);
+        Assert.Equal(2, serviceCalls.Count);
+        Assert.Equal((WindowsBluetoothDeviceControlGateway.AudioSinkServiceClassGuid, false), serviceCalls[0]);
+        Assert.Equal((WindowsBluetoothDeviceControlGateway.AudioSinkServiceClassGuid, true), serviceCalls[1]);
+    }
+
+    [Theory]
+    [InlineData("헤드폰 (WH-1000XM5)", @"BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_LOCALMFG&AC800A20CBAF", false)]
+    [InlineData("헤드셋 (WH-1000XM5)", @"BTHHFENUM\BTHHFPAUDIO\8&1234", true)]
+    [InlineData("핸즈프리 (Buds3 Pro)", @"BTHENUM\{0000111E-0000-1000-8000-00805F9B34FB}_LOCALMFG&E4928282D59B", true)]
+    [InlineData("헤드셋 (알 수 없는 장치)", @"SWD\MMDEVAPI\custom", true)]
+    [InlineData("Headphones (Sony Stereo)", @"SWD\MMDEVAPI\custom", false)]
+    [InlineData("오디오 장치", @"BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}\1", false)]
+    public void IsHandsFreeEndpoint_ClassifiesByPnpGuidAndKoreanLocale(string name, string pnpId, bool expectedHandsFree)
+    {
+        var endpoint = new WindowsAudioEndpoint(name, "mm-id", pnpId, IsActive: true);
+        Assert.Equal(expectedHandsFree, WindowsCoreAudioEndpointMonitor.IsHandsFreeEndpoint(endpoint));
+    }
+
     private sealed class FakeBluetoothFeedbackNotifier : IBluetoothActionFeedbackNotifier
     {
         public List<(BluetoothAudioActionKind Action, string DisplayName)> StartingCalls { get; } = new();

@@ -139,4 +139,20 @@ public sealed class WindowPlacementResolverTests
         Assert.True(WindowPlacementResolver.IsLikelyShellFirstCorruption(130, 130, [primary]));
         Assert.False(WindowPlacementResolver.IsLikelyShellFirstCorruption(1336, 376, [primary]));
     }
+
+    [Fact]
+    public void ConvertPhysicalWorkAreaToWindowDips_UsesWindowScaleForMixedDpiSecondaryMonitor()
+    {
+        // Primary 1920x1080 @ 100%, Secondary 1920x1080 @ 150% starting at physical X=1920
+        var secondaryOnPrimaryScale = WindowPlacementResolver.ConvertPhysicalWorkAreaToWindowDips(
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+            windowScaleX: 1.0,
+            windowScaleY: 1.0);
+
+        Assert.Equal(1920, secondaryOnPrimaryScale.Left);
+        Assert.Equal(1920, secondaryOnPrimaryScale.Width);
+    }
 }

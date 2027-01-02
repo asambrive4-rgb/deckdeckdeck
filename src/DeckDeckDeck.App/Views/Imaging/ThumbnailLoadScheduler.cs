@@ -13,7 +13,7 @@ namespace DeckDeckDeck.App.Views.Imaging;
 /// </summary>
 public static class ThumbnailLoadScheduler
 {
-    public const int DefaultSlotDecodePixelWidth = 42;
+    public const int DefaultSlotDecodePixelWidth = 96;
 
     private static readonly BlockingCollection<Action> WorkQueue = new();
     private static int _workerStarted;

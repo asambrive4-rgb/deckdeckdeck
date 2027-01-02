@@ -35,11 +35,15 @@ $publishArgs = @(
     $selfContainedValue,
     "-o",
     $Output,
-    "-p:PublishSingleFile=$singleFileValue"
+    "-p:PublishSingleFile=$singleFileValue",
+    "-p:PublishReadyToRun=true",
+    "-p:DebugType=none",
+    "-p:DebugSymbols=false"
 )
 
 if ($SingleFile) {
     $publishArgs += "-p:IncludeNativeLibrariesForSelfExtract=true"
+    $publishArgs += "-p:EnableCompressionInSingleFile=true"
 }
 
 & dotnet @publishArgs

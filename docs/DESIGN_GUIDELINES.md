@@ -82,7 +82,7 @@ Bibata Warm Ivory 마우스 커서의 조형미(포근한 베이지 바디 + 선
 
 | 항목 | 정책 |
 |---|---|
-| MVP 기본 팔레트 | Main `#F7F4EE`, Sub `#6E6259`, Accent `#C7D7E8`, Text `#2B2523` |
+| MVP 기본 팔레트 | Main `#F2EEE7`, Sub `#5C554E`, Accent `#C7D7E8`, Text `#1E1B18` |
 | 보조 팔레트 구현 | MVP에서는 제외 |
 | 사용자 팔레트 선택 | 추후 고려 |
 
@@ -200,7 +200,7 @@ MVP 디자인 가이드에는 다음 상태를 포함한다.
 | Default | `bg.surface` (`#FCFAF6`) | `line.soft` (`#1E1B18`) | `text.primary` (`#1E1B18`) | 2.5px 볼드 검정 라인 |
 | Hover | `bg.surface.soft` (`#E7E2D9`) | `line.strong` (`#000000`) | `text.primary` (`#1E1B18`) | 짙은 베이지 피드백 |
 | Pressed | `bg.surface.muted` (`#DBD4CB`) | `line.strong` (`#000000`) | `text.primary` (`#1E1B18`) | 2.5px 눌림감 |
-| Focused | `bg.surface` (`#FCFAF6`) | `focus.ring` (`#D97448`) | `text.primary` (`#1E1B18`) | 3px ring |
+| Focused | `bg.surface` (`#FCFAF6`) | `focus.ring` (`#C7D7E8`) | `text.primary` (`#1E1B18`) | 3px ring |
 | Empty | `bg.empty` (`#EAE5DC`) | `line.soft` (`#1E1B18`) | `text.secondary` (`#5C554E`) | `+ 카드 추가` |
 | Disabled | `#E7E2D9` | `#8C8278` | `#8C8278` | 낮은 opacity |
 
@@ -426,7 +426,7 @@ UI 코드를 작성하거나 수정한 후에는 다음 4가지 관점을 필히
 
 | 항목 | 결정 |
 |---|---|
-| 기본 팔레트 | Bibata-Warm-Ivory (Main `#F7F4EE`, Sub `#6E6259`, Accent `#D97448`, Text `#2B2523`) |
+| 기본 팔레트 | Bibata-Warm-Ivory (Main `#F2EEE7`, Sub `#5C554E`, Accent `#C7D7E8`, Text `#1E1B18`) |
 | 보조 팔레트 | 추후 확장 후보, MVP에서는 구현 제외 |
 | MVP 테마 | Bibata-Warm-Ivory 단일 테마 구현 |
 | 카드 형태 | Bibata Squircle / Soft Keycap Card (Radius 18~20px, Button 18px) |

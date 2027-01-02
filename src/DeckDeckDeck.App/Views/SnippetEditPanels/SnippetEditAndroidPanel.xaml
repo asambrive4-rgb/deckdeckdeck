@@ -73,7 +73,7 @@
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsRemoteInstallTabletSelected}" Value="True">
                                     <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
-                                    <Setter Property="Background" Value="#FAF6F0" />
+                                    <Setter Property="Background" Value="{StaticResource Deck.Brush.Background.SurfaceSelected}" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
@@ -103,7 +103,7 @@
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsRemoteInstallPhoneSelected}" Value="True">
                                     <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
-                                    <Setter Property="Background" Value="#FAF6F0" />
+                                    <Setter Property="Background" Value="{StaticResource Deck.Brush.Background.SurfaceSelected}" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
@@ -133,7 +133,7 @@
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsRemoteInstallWatchSelected}" Value="True">
                                     <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
-                                    <Setter Property="Background" Value="#FAF6F0" />
+                                    <Setter Property="Background" Value="{StaticResource Deck.Brush.Background.SurfaceSelected}" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
@@ -173,7 +173,7 @@
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsRemoteInstallTabletPhoneComboSelected}" Value="True">
                                     <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
-                                    <Setter Property="Background" Value="#FAF6F0" />
+                                    <Setter Property="Background" Value="{StaticResource Deck.Brush.Background.SurfaceSelected}" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
@@ -194,7 +194,7 @@
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsRemoteInstallAllKindsSelected}" Value="True">
                                     <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
-                                    <Setter Property="Background" Value="#FAF6F0" />
+                                    <Setter Property="Background" Value="{StaticResource Deck.Brush.Background.SurfaceSelected}" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
@@ -229,7 +229,7 @@
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsFixedRemoteInstallProjectMode}" Value="True">
                                     <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
-                                    <Setter Property="Background" Value="#FAF6F0" />
+                                    <Setter Property="Background" Value="{StaticResource Deck.Brush.Background.SurfaceSelected}" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
@@ -258,7 +258,7 @@
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding RemoteInstallPromptProject}" Value="True">
                                     <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Brand.Accent}" />
-                                    <Setter Property="Background" Value="#FAF6F0" />
+                                    <Setter Property="Background" Value="{StaticResource Deck.Brush.Background.SurfaceSelected}" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
@@ -287,7 +287,7 @@
                 <TextBox FontFamily="Cascadia Code, Consolas"
                          Style="{StaticResource Deck.TextBoxStyle}"
                          Text="{Binding RemoteInstallProjectPath, UpdateSourceTrigger=PropertyChanged}"
-                         ToolTip="예: C:\Users\joajo\AndroidStudioProjects\WatchYouDoin" />
+                         ToolTip="예: C:\Projects\MyAndroidApp" />
                 <WrapPanel Margin="0,8,0,4">
                     <Button Margin="0,0,8,6"
                             Command="{Binding ChooseRemoteInstallProjectFolderCommand}"

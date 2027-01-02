@@ -15,6 +15,7 @@ internal sealed class MainViewModelNavigator
     private readonly Action _enterEditMode;
     private readonly Action _notifyDirectHotkeyCaptureStateChanged;
     private readonly Action _notifyDirectHotkeysChanged;
+    private readonly Action? _onCacheInvalidated;
     private readonly MainViewModelViewFactory _viewFactory;
     private readonly Action<string> _showStatus;
     private readonly Action<object> _showViewModel;
@@ -29,7 +30,8 @@ internal sealed class MainViewModelNavigator
         Action<string> showStatus,
         Action enterEditMode,
         Action notifyDirectHotkeysChanged,
-        Action notifyDirectHotkeyCaptureStateChanged)
+        Action notifyDirectHotkeyCaptureStateChanged,
+        Action? onCacheInvalidated = null)
     {
         _dependencies = dependencies;
         _viewFactory = viewFactory;
@@ -38,6 +40,7 @@ internal sealed class MainViewModelNavigator
         _enterEditMode = enterEditMode;
         _notifyDirectHotkeysChanged = notifyDirectHotkeysChanged;
         _notifyDirectHotkeyCaptureStateChanged = notifyDirectHotkeyCaptureStateChanged;
+        _onCacheInvalidated = onCacheInvalidated;
     }
 
     public void ShowHome()
@@ -123,7 +126,7 @@ internal sealed class MainViewModelNavigator
             return;
         }
 
-        var category = _dependencies.GetCategoryByIdUseCase.Execute(categoryId);
+        var category = _dependencies.CategoryRepository.GetById(categoryId);
 
         if (category is null)
         {
@@ -135,7 +138,7 @@ internal sealed class MainViewModelNavigator
         Snippet? folder = null;
         if (parentSnippetId.HasValue)
         {
-            folder = _dependencies.GetSnippetByIdUseCase.Execute(parentSnippetId.Value);
+            folder = _dependencies.SnippetRepository.GetById(parentSnippetId.Value);
             if (folder is null || folder.CategoryId != categoryId || folder.ActionType != SnippetActionType.Folder)
             {
                 OpenContainer(category, currentFolder: null, bypassCache: false);
@@ -566,21 +569,25 @@ internal sealed class MainViewModelNavigator
     private void InvalidateHome()
     {
         _cachedHome = null;
+        _onCacheInvalidated?.Invoke();
     }
 
     private void InvalidateCategory(Guid categoryId, Guid? parentSnippetId)
     {
         _categoryLru.RemoveAll(entry => entry.CategoryId == categoryId && entry.ParentSnippetId == parentSnippetId);
+        _onCacheInvalidated?.Invoke();
     }
 
     private void InvalidateCategory(Guid categoryId)
     {
         _categoryLru.RemoveAll(entry => entry.CategoryId == categoryId);
+        _onCacheInvalidated?.Invoke();
     }
 
     private void InvalidateCategoryCache()
     {
         _categoryLru.Clear();
+        _onCacheInvalidated?.Invoke();
     }
 
     private readonly record struct CachedCategoryEntry(

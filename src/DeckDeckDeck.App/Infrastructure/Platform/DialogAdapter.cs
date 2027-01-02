@@ -295,20 +295,20 @@ public class DialogAdapter : IDialogAdapter
             return result;
         }
 
-        var devices = WindowsBluetoothDeviceControlGateway.GetPairedDevices();
-        var entries = devices
-            .Select(d => new InstalledAppEntry(
-                d.DisplayName,
-                d.MacAddress,
-                d.IsConnected ? $"{d.MacAddress} · 현재 연결됨" : d.MacAddress))
-            .ToList();
-
+        // UI 스레드 프리징 방지를 위해 페어링된 블루투스 기기 목록을 피커 창이 열린 뒤 백그라운드에서 비동기 로드한다.
         var window = new InstalledAppPickerWindow(
-            entries,
-            "블루투스 기기 선택",
-            "페어링된 블루투스 오디오 기기를 선택하세요.",
-            "기기 이름 또는 MAC 주소 검색...",
-            "페어링된 블루투스 기기를 찾을 수 없습니다.");
+            preloadedApps: null,
+            windowTitle: "블루투스 기기 선택",
+            windowSubtitle: "페어링된 블루투스 오디오 기기를 선택하세요.",
+            searchPlaceholder: "기기 이름 또는 MAC 주소 검색...",
+            emptyMessage: "페어링된 블루투스 기기를 찾을 수 없습니다.",
+            asyncLoader: () => WindowsBluetoothDeviceControlGateway.GetPairedDevices()
+                .Select(d => new InstalledAppEntry(
+                    d.DisplayName,
+                    d.MacAddress,
+                    d.IsConnected ? $"{d.MacAddress} · 현재 연결됨" : d.MacAddress))
+                .ToList(),
+            loadingMessage: "페어링된 블루투스 기기 목록을 불러오는 중...");
 
         var owner = Application.Current?.MainWindow;
         if (owner is { IsLoaded: true, IsVisible: true })

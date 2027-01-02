@@ -49,67 +49,66 @@ public sealed class WebPageMetadataGateway : IWebPageMetadataGateway
 
         try
         {
-            using var request = CreatePageRequest(requestUri);
-            using var response = await _httpClient
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            var (response, finalUri) = await SendWithSafeRedirectsAsync(CreatePageRequest, requestUri, cancellationToken)
                 .ConfigureAwait(false);
-
-            var finalUri = response.RequestMessage?.RequestUri ?? requestUri;
-            if (!WebPageMetadataRules.IsPublicWebUri(finalUri))
+            if (response is null)
             {
                 return new WebPageMetadataFetchResult(
                     WebPageMetadataFetchStatus.Failed,
                     Message: "허용되지 않는 네트워크 주소로 리디렉션되었습니다.");
             }
 
-            var isCreatorPage = WebPageMetadataRules.IsCreatorProfilePage(finalUri);
-
-            if (IsBlockedStatusCode(response.StatusCode))
+            using (response)
             {
-                return await HandleBlockedOrFallbackAsync(finalUri, isCreatorPage, cancellationToken).ConfigureAwait(false);
-            }
+                var isCreatorPage = WebPageMetadataRules.IsCreatorProfilePage(finalUri);
 
-            if (!response.IsSuccessStatusCode)
-            {
-                return isCreatorPage
-                    ? CreateBlockedCreatorResult()
-                    : await TryFaviconResultAsync(finalUri, title: null, cancellationToken).ConfigureAwait(false);
-            }
-
-            var html = await ReadBoundedStringAsync(response.Content, MaxHtmlBytes, cancellationToken).ConfigureAwait(false);
-            if (WebPageMetadataRules.IsBotChallengeHtml(html))
-            {
-                return await HandleBlockedOrFallbackAsync(finalUri, isCreatorPage, cancellationToken).ConfigureAwait(false);
-            }
-
-            var parsed = WebPageMetadataRules.TryExtractMetadata(finalUri, html);
-            if (!string.IsNullOrWhiteSpace(parsed.ImageUrl) && !parsed.IsGenericFallbackImage)
-            {
-                var imagePath = await TryDownloadAsPngTempFileAsync(parsed.ImageUrl, cancellationToken).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(imagePath))
+                if (IsBlockedStatusCode(response.StatusCode))
                 {
-                    var message = string.IsNullOrWhiteSpace(parsed.Title)
-                        ? "프로필 사진을 가져왔습니다."
-                        : "프로필 사진과 이름을 가져왔습니다.";
-                    return new WebPageMetadataFetchResult(
-                        WebPageMetadataFetchStatus.Succeeded,
-                        parsed.Title,
-                        imagePath,
-                        message);
+                    return await HandleBlockedOrFallbackAsync(finalUri, isCreatorPage, cancellationToken).ConfigureAwait(false);
                 }
-            }
 
-            if (isCreatorPage)
-            {
-                return !string.IsNullOrWhiteSpace(parsed.Title)
-                    ? new WebPageMetadataFetchResult(
-                        WebPageMetadataFetchStatus.TitleOnly,
-                        parsed.Title,
-                        Message: "이름은 가져왔지만 프로필 사진을 추출하지 못했습니다. 브라우저에서 이미지를 복사한 뒤 '클립보드 붙여넣기'를 이용해 주세요.")
-                    : CreateBlockedCreatorResult();
-            }
+                if (!response.IsSuccessStatusCode)
+                {
+                    return isCreatorPage
+                        ? CreateBlockedCreatorResult()
+                        : await TryFaviconResultAsync(finalUri, title: null, cancellationToken).ConfigureAwait(false);
+                }
 
-            return await TryFaviconResultAsync(finalUri, parsed.Title, cancellationToken).ConfigureAwait(false);
+                var html = await ReadBoundedStringAsync(response.Content, MaxHtmlBytes, cancellationToken).ConfigureAwait(false);
+                if (WebPageMetadataRules.IsBotChallengeHtml(html))
+                {
+                    return await HandleBlockedOrFallbackAsync(finalUri, isCreatorPage, cancellationToken).ConfigureAwait(false);
+                }
+
+                var parsed = WebPageMetadataRules.TryExtractMetadata(finalUri, html);
+                if (!string.IsNullOrWhiteSpace(parsed.ImageUrl) && !parsed.IsGenericFallbackImage)
+                {
+                    var imagePath = await TryDownloadAsPngTempFileAsync(parsed.ImageUrl, cancellationToken).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(imagePath))
+                    {
+                        var message = string.IsNullOrWhiteSpace(parsed.Title)
+                            ? "프로필 사진을 가져왔습니다."
+                            : "프로필 사진과 이름을 가져왔습니다.";
+                        return new WebPageMetadataFetchResult(
+                            WebPageMetadataFetchStatus.Succeeded,
+                            parsed.Title,
+                            imagePath,
+                            message);
+                    }
+                }
+
+                if (isCreatorPage)
+                {
+                    return !string.IsNullOrWhiteSpace(parsed.Title)
+                        ? new WebPageMetadataFetchResult(
+                            WebPageMetadataFetchStatus.TitleOnly,
+                            parsed.Title,
+                            Message: "이름은 가져왔지만 프로필 사진을 추출하지 못했습니다. 브라우저에서 이미지를 복사한 뒤 '클립보드 붙여넣기'를 이용해 주세요.")
+                        : CreateBlockedCreatorResult();
+                }
+
+                return await TryFaviconResultAsync(finalUri, parsed.Title, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -180,31 +179,28 @@ public sealed class WebPageMetadataGateway : IWebPageMetadataGateway
 
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, imageUri);
-            request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-            request.Headers.Accept.ParseAdd("image/png,image/jpeg,image/webp,image/*,*/*;q=0.8");
-
-            using var response = await _httpClient
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            var (response, _) = await SendWithSafeRedirectsAsync(CreateImageRequest, imageUri, cancellationToken)
                 .ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
+            if (response is null)
             {
                 return null;
             }
 
-            var finalUri = response.RequestMessage?.RequestUri ?? imageUri;
-            if (!WebPageMetadataRules.IsPublicWebUri(finalUri))
+            using (response)
             {
-                return null;
-            }
+                if (!response.IsSuccessStatusCode)
+                {
+                    return null;
+                }
 
-            var bytes = await ReadBoundedBytesAsync(response.Content, MaxImageBytes, cancellationToken).ConfigureAwait(false);
-            if (bytes is null || bytes.Length == 0)
-            {
-                return null;
-            }
+                var bytes = await ReadBoundedBytesAsync(response.Content, MaxImageBytes, cancellationToken).ConfigureAwait(false);
+                if (bytes is null || bytes.Length == 0)
+                {
+                    return null;
+                }
 
-            return SaveDecodedPngToTempFile(bytes);
+                return SaveDecodedPngToTempFile(bytes);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -308,12 +304,80 @@ public sealed class WebPageMetadataGateway : IWebPageMetadataGateway
 
     private static int _codePagesRegistered;
 
+    private static HttpRequestMessage CreateImageRequest(Uri imageUri)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, imageUri);
+        request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        request.Headers.Accept.ParseAdd("image/png,image/jpeg,image/webp,image/*,*/*;q=0.8");
+        return request;
+    }
+
+    private async Task<(HttpResponseMessage? Response, Uri FinalUri)> SendWithSafeRedirectsAsync(
+        Func<Uri, HttpRequestMessage> createRequest,
+        Uri initialUri,
+        CancellationToken cancellationToken)
+    {
+        const int maxRedirects = 5;
+        var currentUri = initialUri;
+
+        for (var hop = 0; hop <= maxRedirects; hop++)
+        {
+            if (!WebPageMetadataRules.IsPublicWebUri(currentUri))
+            {
+                return (null, currentUri);
+            }
+
+            using var request = createRequest(currentUri);
+            var response = await _httpClient
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (!IsRedirectStatusCode(response.StatusCode))
+            {
+                var finalUri = response.RequestMessage?.RequestUri ?? currentUri;
+                if (!WebPageMetadataRules.IsPublicWebUri(finalUri))
+                {
+                    response.Dispose();
+                    return (null, finalUri);
+                }
+
+                return (response, finalUri);
+            }
+
+            var location = response.Headers.Location;
+            response.Dispose();
+            if (location is null || hop == maxRedirects)
+            {
+                return (null, currentUri);
+            }
+
+            var nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
+            // 리다이렉트 요청을 보내기 전에 먼저 사설 IP·루프백 여부를 차단해 SSRF를 원천 방어한다.
+            if (!WebPageMetadataRules.IsPublicWebUri(nextUri))
+            {
+                return (null, nextUri);
+            }
+
+            currentUri = nextUri;
+        }
+
+        return (null, currentUri);
+    }
+
+    private static bool IsRedirectStatusCode(HttpStatusCode statusCode) =>
+        statusCode is HttpStatusCode.MovedPermanently
+            or HttpStatusCode.Found
+            or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect
+            or HttpStatusCode.PermanentRedirect;
+
     private static async Task<string> ReadBoundedStringAsync(
         HttpContent content,
         int maxBytes,
         CancellationToken cancellationToken)
     {
-        var bytes = await ReadBoundedBytesAsync(content, maxBytes, cancellationToken).ConfigureAwait(false);
+        // 대형 웹페이지(예: YouTube)도 <head> 메타데이터는 앞쪽에 있으므로 512KB 초과 시 버리지 않고 앞부분만 사용한다.
+        var bytes = await ReadBoundedBytesAsync(content, maxBytes, cancellationToken, allowTruncate: true).ConfigureAwait(false);
         if (bytes is null || bytes.Length == 0)
         {
             return string.Empty;
@@ -394,9 +458,10 @@ public sealed class WebPageMetadataGateway : IWebPageMetadataGateway
     private static async Task<byte[]?> ReadBoundedBytesAsync(
         HttpContent content,
         int maxBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowTruncate = false)
     {
-        if (content.Headers.ContentLength is { } declaredLength && declaredLength > maxBytes)
+        if (!allowTruncate && content.Headers.ContentLength is { } declaredLength && declaredLength > maxBytes)
         {
             return null;
         }
@@ -408,14 +473,21 @@ public sealed class WebPageMetadataGateway : IWebPageMetadataGateway
 
         while (true)
         {
-            var read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            var remaining = maxBytes - totalRead;
+            if (remaining <= 0)
+            {
+                break;
+            }
+
+            var toRead = allowTruncate ? Math.Min(buffer.Length, remaining) : buffer.Length;
+            var read = await stream.ReadAsync(buffer.AsMemory(0, toRead), cancellationToken).ConfigureAwait(false);
             if (read == 0)
             {
                 break;
             }
 
             totalRead += read;
-            if (totalRead > maxBytes)
+            if (!allowTruncate && totalRead > maxBytes)
             {
                 return null;
             }
@@ -431,8 +503,7 @@ public sealed class WebPageMetadataGateway : IWebPageMetadataGateway
         var handler = new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.All,
-            AllowAutoRedirect = true,
-            MaxAutomaticRedirections = 5,
+            AllowAutoRedirect = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2)
         };
 

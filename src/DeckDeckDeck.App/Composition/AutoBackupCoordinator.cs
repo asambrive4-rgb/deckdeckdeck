@@ -102,6 +102,13 @@ public sealed class AutoBackupCoordinator : IAutoBackupCoordinator, IDisposable
         }
 
         SafeCancel(pending);
+        try
+        {
+            _backupExecutionLock.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     private static void SafeCancel(CancellationTokenSource? cts)

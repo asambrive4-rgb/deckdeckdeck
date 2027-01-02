@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private bool _hasAppliedWindowPlacement;
     private DispatcherOperation? _pendingZOrderResetOperation;
     private readonly List<string> _pendingHotkeyFailures = [];
+    private long _lastActivatedBluetoothRefreshTick;
     private readonly AppIconProvider _iconProvider;
     private readonly StartupTimingLog? _startupTiming;
 
@@ -61,7 +62,7 @@ public partial class MainWindow : Window
     internal void AttachViewModel(MainViewModel viewModel)
     {
         DataContext = viewModel;
-        _ = viewModel.RefreshBluetoothAudioStatusAsync();
+        _lastActivatedBluetoothRefreshTick = Environment.TickCount64;
         _directHotkeyCoordinator = new DirectHotkeyCoordinator(
             new DirectHotkeyRegistrar(
                 new ShouldPassThroughDirectHotkeyUseCase(new TextInputFocusDetector())),
@@ -271,10 +272,20 @@ public partial class MainWindow : Window
 
     private void OnActivated(object? sender, EventArgs e)
     {
-        if (DataContext is MainViewModel viewModel)
+        if (DataContext is not MainViewModel viewModel)
         {
-            _ = viewModel.RefreshBluetoothAudioStatusAsync();
+            return;
         }
+
+        // 실시간 PnP/CoreAudio 이벤트 감시가 이미 동작하므로 포커스 복귀마다 5초 이내 중복 재조회를 방지한다.
+        var now = Environment.TickCount64;
+        if (now - _lastActivatedBluetoothRefreshTick < 5000)
+        {
+            return;
+        }
+
+        _lastActivatedBluetoothRefreshTick = now;
+        _ = viewModel.RefreshBluetoothAudioStatusAsync();
     }
 
     private void OnHotkeyPressed(object? sender, HotkeyPressedEventArgs e)
@@ -449,10 +460,7 @@ public partial class MainWindow : Window
             _paletteWindowController.ShowWithoutActivation();
         }
 
-        var presentation = new PreparePastePalettePresentationUseCase().Execute(
-            new PreparePastePalettePresentationRequest(settings));
-
-        ApplyPastePalettePresentation(presentation);
+        ApplyPastePalettePresentation(settings.BringWindowToFrontOnHotkey);
     }
 
     private void ShowWithoutActivating()
@@ -474,29 +482,27 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ApplyPastePalettePresentation(PreparePastePalettePresentationResult presentation)
+    private void ApplyPastePalettePresentation(bool bringWindowToFrontOnHotkey)
     {
-        switch (presentation.ZOrderMode)
+        if (!bringWindowToFrontOnHotkey)
         {
-            case PastePaletteZOrderMode.BringToFrontTemporarily:
-                _paletteWindowController.BringToFrontWithoutActivation();
-                _pendingZOrderResetOperation = Dispatcher.BeginInvoke(
-                    () =>
-                    {
-                        _pendingZOrderResetOperation = null;
-                        if (!IsVisible || WindowState == WindowState.Minimized)
-                        {
-                            return;
-                        }
-
-                        _paletteWindowController.ReturnToNormalZOrderWithoutActivation();
-                    },
-                    DispatcherPriority.ApplicationIdle);
-                break;
-            case PastePaletteZOrderMode.SendToBottom:
-                _paletteWindowController.SendToBottomWithoutActivation();
-                break;
+            _paletteWindowController.SendToBottomWithoutActivation();
+            return;
         }
+
+        _paletteWindowController.BringToFrontWithoutActivation();
+        _pendingZOrderResetOperation = Dispatcher.BeginInvoke(
+            () =>
+            {
+                _pendingZOrderResetOperation = null;
+                if (!IsVisible || WindowState == WindowState.Minimized)
+                {
+                    return;
+                }
+
+                _paletteWindowController.ReturnToNormalZOrderWithoutActivation();
+            },
+            DispatcherPriority.ApplicationIdle);
     }
 
     private void BringWindowToFrontForEdit()

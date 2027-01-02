@@ -39,30 +39,6 @@ public sealed class ResolveCategoryHotkeyUseCase
     }
 }
 
-public sealed class GetCategoryByIdUseCase
-{
-    private readonly ICategoryRepository _categoryRepository;
-
-    public GetCategoryByIdUseCase(ICategoryRepository categoryRepository)
-    {
-        _categoryRepository = categoryRepository;
-    }
-
-    public Category? Execute(Guid categoryId) => _categoryRepository.GetById(categoryId);
-}
-
-public sealed class GetSnippetByIdUseCase
-{
-    private readonly ISnippetRepository _snippetRepository;
-
-    public GetSnippetByIdUseCase(ISnippetRepository snippetRepository)
-    {
-        _snippetRepository = snippetRepository;
-    }
-
-    public Snippet? Execute(Guid snippetId) => _snippetRepository.GetById(snippetId);
-}
-
 public enum CategoryHotkeyResolutionKind
 {
     OpenExisting,

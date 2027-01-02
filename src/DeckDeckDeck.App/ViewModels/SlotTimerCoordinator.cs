@@ -6,18 +6,13 @@ using DeckDeckDeck.App.UseCases.Ports;
 
 namespace DeckDeckDeck.App.ViewModels;
 
-public interface ISlotTimerCoordinator : ITimerActionGateway
+public sealed class SlotTimerCoordinator : ITimerActionGateway
 {
-    void HandleTimerSlotClick(SlotKey slotKey);
-}
-
-public sealed class SlotTimerCoordinator : ISlotTimerCoordinator
-{
-    private readonly ISlotTimerUseCases _timerUseCases;
+    private readonly SlotTimerUseCases _timerUseCases;
     private readonly Func<TimeSpan?>? _promptDuration;
 
     public SlotTimerCoordinator(
-        ISlotTimerUseCases timerUseCases,
+        SlotTimerUseCases timerUseCases,
         Func<TimeSpan?>? promptDuration = null)
     {
         _timerUseCases = timerUseCases ?? throw new ArgumentNullException(nameof(timerUseCases));

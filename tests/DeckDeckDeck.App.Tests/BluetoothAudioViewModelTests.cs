@@ -298,5 +298,28 @@ public sealed class BluetoothAudioViewModelTests
 
         Assert.Equal(baselineCount + 1, Volatile.Read(ref queryCount));
     }
+
+    [Fact]
+    public async Task RapidConcurrentStatusAndDeviceListRefreshes_DoNotThrowObjectDisposedException()
+    {
+        var services = CreateServices();
+        var gateway = new StubBluetoothAudioStatusGateway(
+            async (_, ct) =>
+            {
+                await Task.Delay(5, ct);
+                return new BluetoothAudioStatusSnapshot(true, "WH-1000XM5", 80, BluetoothDeviceCategory.Audio);
+            });
+        using var viewModel = CreateMainViewModel(services, bluetoothAudioStatusGateway: gateway);
+
+        var tasks = new List<Task>();
+        for (var i = 0; i < 20; i++)
+        {
+            tasks.Add(viewModel.RefreshBluetoothAudioStatusAsync());
+            tasks.Add(viewModel.RefreshBluetoothDeviceListAsync());
+            gateway.Invalidate();
+        }
+
+        await Task.WhenAll(tasks);
+    }
 }
 

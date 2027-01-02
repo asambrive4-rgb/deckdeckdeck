@@ -1,6 +1,9 @@
-// 역할: 블루투스 저전력(BLE GATT) 통신으로 연결된 오디오 기기의 배터리 잔량을 직접 읽어옵니다.
-using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
+// 역할: 내장 WinRT BLE GATT API(BluetoothLEDevice·GattDeviceService)로 배터리 잔량(0x180F/0x2A19)을 읽고 CCCD 알림을 구독합니다.
+using System.Globalization;
+using System.Runtime.InteropServices.WindowsRuntime;
+using DeckDeckDeck.App.Domain;
+using Windows.Devices.Bluetooth;
+using Windows.Devices.Bluetooth.GenericAttributeProfile;
 
 namespace DeckDeckDeck.App.Infrastructure.Platform;
 
@@ -19,26 +22,13 @@ internal sealed record WindowsGattTarget(string InstanceId, string InterfacePath
 
 internal sealed class WindowsBluetoothGattBatteryReader : IWindowsGattBatteryReader
 {
-    private const ushort BatteryServiceUuid = 0x180F;
-    private const ushort BatteryLevelCharacteristicUuid = 0x2A19;
-    private const uint GenericRead = 0x80000000;
-    private const uint GenericWrite = 0x40000000;
-    private const uint FileShareRead = 0x00000001;
-    private const uint FileShareWrite = 0x00000002;
-    private const uint OpenExisting = 3;
-    private const uint GattFlagNone = 0;
-    private const uint GattFlagForceReadFromDevice = 0x00000004;
     private static readonly TimeSpan DirectReadTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan CachedSubscriptionMaxAge = TimeSpan.FromSeconds(30);
 
     private readonly object _sync = new();
-    private readonly GattEventCallback _callback;
-    private GattEventSubscription? _subscription;
+    private readonly SemaphoreSlim _probeGate = new(1, 1);
+    private GattSubscription? _subscription;
     private bool _disposed;
-
-    public WindowsBluetoothGattBatteryReader()
-    {
-        _callback = OnGattEvent;
-    }
 
     public event EventHandler? BatteryChanged;
 
@@ -47,38 +37,54 @@ internal sealed class WindowsBluetoothGattBatteryReader : IWindowsGattBatteryRea
         CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var probeTask = Task.Run(() => Probe(target), CancellationToken.None);
 
-        GattProbeResult result;
+        // 동일 인터페이스에 활성 구독과 최신 캐시가 있으면 불필요한 BLE 재연결·재등록을 생략한다.
+        if (TryGetFreshCachedBattery(target.InterfacePath, out var cachedBattery))
+        {
+            return cachedBattery;
+        }
+
+        await _probeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            result = await probeTask.WaitAsync(DirectReadTimeout, cancellationToken);
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (TryGetFreshCachedBattery(target.InterfacePath, out cachedBattery))
+            {
+                return cachedBattery;
+            }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(DirectReadTimeout);
+
+            var result = await ProbeAsync(target, timeoutCts.Token).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                result.Subscription?.Dispose();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            if (result.Subscription is not null)
+            {
+                result.Subscription.UpdateCachedBattery(result.BatteryPercent);
+            }
+
+            ReplaceSubscription(result.Subscription);
+            return result.BatteryPercent;
         }
-        catch (TimeoutException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            DisposeLateProbe(probeTask);
             return null;
         }
-        catch (OperationCanceledException)
+        finally
         {
-            DisposeLateProbe(probeTask);
-            throw;
+            if (!_disposed)
+            {
+                _probeGate.Release();
+            }
         }
-
-        if (cancellationToken.IsCancellationRequested)
-        {
-            result.Subscription?.Dispose();
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-
-        ReplaceSubscription(result.Subscription);
-        return result.BatteryPercent;
     }
 
-    public void StopMonitoring()
-    {
-        ReplaceSubscription(null);
-    }
+    public void StopMonitoring() => ReplaceSubscription(null);
 
     public void Dispose()
     {
@@ -93,76 +99,212 @@ internal sealed class WindowsBluetoothGattBatteryReader : IWindowsGattBatteryRea
             _subscription?.Dispose();
             _subscription = null;
         }
+
+        _probeGate.Dispose();
     }
 
-    private GattProbeResult Probe(WindowsGattTarget target)
+    private bool TryGetFreshCachedBattery(string interfacePath, out int? batteryPercent)
     {
-        var deviceHandle = OpenGattDevice(target.InterfacePath);
-        if (deviceHandle.IsInvalid)
+        lock (_sync)
         {
-            deviceHandle.Dispose();
+            if (_subscription is { } sub
+                && string.Equals(sub.InterfacePath, interfacePath, StringComparison.OrdinalIgnoreCase)
+                && sub.CachedBatteryPercent is { } cached
+                && DateTime.UtcNow - sub.LastUpdatedUtc < CachedSubscriptionMaxAge)
+            {
+                batteryPercent = cached;
+                return true;
+            }
+        }
+
+        batteryPercent = null;
+        return false;
+    }
+
+    private async Task<GattProbeResult> ProbeAsync(WindowsGattTarget target, CancellationToken token)
+    {
+        var device = await OpenBluetoothLeDeviceAsync(target, token).ConfigureAwait(false);
+        if (device is null)
+        {
             return GattProbeResult.Empty;
         }
 
+        GattDeviceService? batteryService = null;
         try
         {
-            if (!TryFindBatteryCharacteristic(deviceHandle, out var characteristic)
-                || !TryReadBatteryValue(deviceHandle, ref characteristic, out var batteryPercent))
+            var servicesResult = await device
+                .GetGattServicesForUuidAsync(GattServiceUuids.Battery, BluetoothCacheMode.Cached)
+                .AsTask(token)
+                .ConfigureAwait(false);
+            if (servicesResult.Status != GattCommunicationStatus.Success || servicesResult.Services.Count == 0)
             {
+                servicesResult = await device
+                    .GetGattServicesForUuidAsync(GattServiceUuids.Battery, BluetoothCacheMode.Uncached)
+                    .AsTask(token)
+                    .ConfigureAwait(false);
+            }
+
+            if (servicesResult.Status != GattCommunicationStatus.Success || servicesResult.Services.Count == 0)
+            {
+                device.Dispose();
                 return GattProbeResult.Empty;
             }
 
-            GattEventSubscription? subscription = null;
-            if (characteristic.IsNotifiable != 0 || characteristic.IsIndicatable != 0)
+            batteryService = servicesResult.Services[0];
+            for (var i = 1; i < servicesResult.Services.Count; i++)
             {
-                subscription = TryRegisterValueChanged(deviceHandle, characteristic);
+                servicesResult.Services[i].Dispose();
             }
 
-            if (subscription is not null)
+            var characteristicsResult = await batteryService
+                .GetCharacteristicsForUuidAsync(GattCharacteristicUuids.BatteryLevel, BluetoothCacheMode.Cached)
+                .AsTask(token)
+                .ConfigureAwait(false);
+            if (characteristicsResult.Status != GattCommunicationStatus.Success
+                || characteristicsResult.Characteristics.Count == 0)
             {
-                deviceHandle = null!;
+                batteryService.Dispose();
+                device.Dispose();
+                return GattProbeResult.Empty;
+            }
+
+            var characteristic = characteristicsResult.Characteristics[0];
+            var valueResult = await characteristic
+                .ReadValueAsync(BluetoothCacheMode.Cached)
+                .AsTask(token)
+                .ConfigureAwait(false);
+            if (valueResult.Status != GattCommunicationStatus.Success || valueResult.Value.Length < 1)
+            {
+                valueResult = await characteristic
+                    .ReadValueAsync(BluetoothCacheMode.Uncached)
+                    .AsTask(token)
+                    .ConfigureAwait(false);
+            }
+
+            if (valueResult.Status != GattCommunicationStatus.Success || valueResult.Value.Length < 1)
+            {
+                batteryService.Dispose();
+                device.Dispose();
+                return GattProbeResult.Empty;
+            }
+
+            var batteryPercent = valueResult.Value.ToArray()[0];
+            if (batteryPercent > 100)
+            {
+                batteryService.Dispose();
+                device.Dispose();
+                return GattProbeResult.Empty;
+            }
+
+            GattSubscription? subscription = null;
+            if (characteristic.CharacteristicProperties.HasFlag(GattCharacteristicProperties.Notify))
+            {
+                subscription = new GattSubscription(target.InterfacePath, device, batteryService, characteristic, OnValueChanged);
+                try
+                {
+                    _ = await characteristic
+                        .WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Notify)
+                        .AsTask(token)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    // CCCD 쓰기 실패는 읽기 결과 자체를 막지 않는다.
+                }
+            }
+            else
+            {
+                batteryService.Dispose();
+                device.Dispose();
             }
 
             return new GattProbeResult(batteryPercent, subscription);
         }
-        finally
+        catch
         {
-            deviceHandle?.Dispose();
+            batteryService?.Dispose();
+            device.Dispose();
+            return GattProbeResult.Empty;
         }
     }
 
-    private GattEventSubscription? TryRegisterValueChanged(
-        SafeFileHandle deviceHandle,
-        BTH_LE_GATT_CHARACTERISTIC characteristic)
+    private static async Task<BluetoothLEDevice?> OpenBluetoothLeDeviceAsync(
+        WindowsGattTarget target,
+        CancellationToken token)
     {
-        var registrationSize = 4 + Marshal.SizeOf<BTH_LE_GATT_CHARACTERISTIC>();
-        var registration = Marshal.AllocHGlobal(registrationSize);
+        if (!string.IsNullOrWhiteSpace(target.InterfacePath))
+        {
+            try
+            {
+                var byId = await BluetoothLEDevice.FromIdAsync(target.InterfacePath)
+                    .AsTask(token)
+                    .ConfigureAwait(false);
+                if (byId is not null)
+                {
+                    return byId;
+                }
+            }
+            catch (ArgumentException)
+            {
+                // 일부 SetupDi 인터페이스 경로 형식은 FromBluetoothAddressAsync로 폴백한다.
+            }
+            catch (Exception) when (!token.IsCancellationRequested)
+            {
+            }
+        }
+
+        foreach (var addrToken in BluetoothAudioStatusRules.ExtractBluetoothAddressTokens(target.InstanceId)
+                     .Concat(BluetoothAudioStatusRules.ExtractBluetoothAddressTokens(target.InterfacePath))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (ulong.TryParse(addrToken, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var address)
+                && address != 0)
+            {
+                try
+                {
+                    var byAddr = await BluetoothLEDevice.FromBluetoothAddressAsync(address)
+                        .AsTask(token)
+                        .ConfigureAwait(false);
+                    if (byAddr is not null)
+                    {
+                        return byAddr;
+                    }
+                }
+                catch (Exception) when (!token.IsCancellationRequested)
+                {
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private void OnValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args)
+    {
         try
         {
-            Span<byte> zeroes = stackalloc byte[registrationSize];
-            Marshal.Copy(zeroes.ToArray(), 0, registration, registrationSize);
-            Marshal.WriteInt16(registration, 0, 1);
-            Marshal.StructureToPtr(characteristic, IntPtr.Add(registration, 4), false);
-
-            var hr = BluetoothGATTRegisterEvent(
-                deviceHandle,
-                BTH_LE_GATT_EVENT_TYPE.CharacteristicValueChanged,
-                registration,
-                _callback,
-                IntPtr.Zero,
-                out var eventHandle,
-                GattFlagNone);
-            return hr == 0 && eventHandle != IntPtr.Zero
-                ? new GattEventSubscription(deviceHandle, eventHandle)
-                : null;
+            var value = args.CharacteristicValue;
+            if (value is { Length: >= 1 })
+            {
+                var percent = value.ToArray()[0];
+                if (percent <= 100)
+                {
+                    lock (_sync)
+                    {
+                        _subscription?.UpdateCachedBattery(percent);
+                    }
+                }
+            }
         }
-        finally
+        catch
         {
-            Marshal.FreeHGlobal(registration);
+            // 알림 페이로드 파싱 오류는 기존 상태를 유지한다.
         }
+
+        BatteryChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void ReplaceSubscription(GattEventSubscription? subscription)
+    private void ReplaceSubscription(GattSubscription? subscription)
     {
         lock (_sync)
         {
@@ -178,193 +320,57 @@ internal sealed class WindowsBluetoothGattBatteryReader : IWindowsGattBatteryRea
         }
     }
 
-    private void OnGattEvent(
-        BTH_LE_GATT_EVENT_TYPE eventType,
-        IntPtr eventOutput,
-        IntPtr context)
-    {
-        if (eventType == BTH_LE_GATT_EVENT_TYPE.CharacteristicValueChanged)
-        {
-            BatteryChanged?.Invoke(this, EventArgs.Empty);
-        }
-    }
-
-    private static void DisposeLateProbe(Task<GattProbeResult> probeTask)
-    {
-        _ = probeTask.ContinueWith(
-            completedTask =>
-            {
-                if (completedTask.Status == TaskStatus.RanToCompletion)
-                {
-                    completedTask.Result.Subscription?.Dispose();
-                }
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-    }
-
-    private static SafeFileHandle OpenGattDevice(string interfacePath)
-    {
-        var handle = CreateFile(
-            interfacePath,
-            GenericRead | GenericWrite,
-            FileShareRead | FileShareWrite,
-            IntPtr.Zero,
-            OpenExisting,
-            0,
-            IntPtr.Zero);
-        if (!handle.IsInvalid)
-        {
-            return handle;
-        }
-
-        handle.Dispose();
-        return CreateFile(
-            interfacePath,
-            GenericRead,
-            FileShareRead | FileShareWrite,
-            IntPtr.Zero,
-            OpenExisting,
-            0,
-            IntPtr.Zero);
-    }
-
-    private static bool TryFindBatteryCharacteristic(
-        SafeFileHandle deviceHandle,
-        out BTH_LE_GATT_CHARACTERISTIC characteristic)
-    {
-        characteristic = default;
-        BluetoothGATTGetServices(deviceHandle, 0, null, out var serviceCount, GattFlagNone);
-        if (serviceCount == 0)
-        {
-            return false;
-        }
-
-        var services = new BTH_LE_GATT_SERVICE[serviceCount];
-        if (BluetoothGATTGetServices(
-                deviceHandle,
-                serviceCount,
-                services,
-                out var returnedServices,
-                GattFlagNone) != 0)
-        {
-            return false;
-        }
-
-        for (var serviceIndex = 0; serviceIndex < returnedServices; serviceIndex++)
-        {
-            var service = services[serviceIndex];
-            if (!service.ServiceUuid.IsShort(BatteryServiceUuid))
-            {
-                continue;
-            }
-
-            BluetoothGATTGetCharacteristics(
-                deviceHandle,
-                ref service,
-                0,
-                null,
-                out var characteristicCount,
-                GattFlagNone);
-            if (characteristicCount == 0)
-            {
-                continue;
-            }
-
-            var characteristics = new BTH_LE_GATT_CHARACTERISTIC[characteristicCount];
-            if (BluetoothGATTGetCharacteristics(
-                    deviceHandle,
-                    ref service,
-                    characteristicCount,
-                    characteristics,
-                    out var returnedCharacteristics,
-                    GattFlagNone) != 0)
-            {
-                continue;
-            }
-
-            for (var characteristicIndex = 0;
-                 characteristicIndex < returnedCharacteristics;
-                 characteristicIndex++)
-            {
-                var candidate = characteristics[characteristicIndex];
-                if (candidate.CharacteristicUuid.IsShort(BatteryLevelCharacteristicUuid)
-                    && candidate.IsReadable != 0)
-                {
-                    characteristic = candidate;
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private static bool TryReadBatteryValue(
-        SafeFileHandle deviceHandle,
-        ref BTH_LE_GATT_CHARACTERISTIC characteristic,
-        out int batteryPercent)
-    {
-        batteryPercent = 0;
-        BluetoothGATTGetCharacteristicValue(
-            deviceHandle,
-            ref characteristic,
-            0,
-            IntPtr.Zero,
-            out var requiredSize,
-            GattFlagForceReadFromDevice);
-        if (requiredSize < 5)
-        {
-            return false;
-        }
-
-        var valueBuffer = Marshal.AllocHGlobal(requiredSize);
-        try
-        {
-            var hr = BluetoothGATTGetCharacteristicValue(
-                deviceHandle,
-                ref characteristic,
-                requiredSize,
-                valueBuffer,
-                out _,
-                GattFlagForceReadFromDevice);
-            if (hr != 0)
-            {
-                return false;
-            }
-
-            var dataSize = Marshal.ReadInt32(valueBuffer, 0);
-            if (dataSize < 1)
-            {
-                return false;
-            }
-
-            var value = Marshal.ReadByte(valueBuffer, 4);
-            if (value > 100)
-            {
-                return false;
-            }
-
-            batteryPercent = value;
-            return true;
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(valueBuffer);
-        }
-    }
-
-    private sealed record GattProbeResult(int? BatteryPercent, GattEventSubscription? Subscription)
+    private sealed record GattProbeResult(int? BatteryPercent, GattSubscription? Subscription)
     {
         public static GattProbeResult Empty { get; } = new(null, null);
     }
 
-    private sealed class GattEventSubscription(
-        SafeFileHandle deviceHandle,
-        IntPtr eventHandle) : IDisposable
+    private sealed class GattSubscription : IDisposable
     {
+        private readonly BluetoothLEDevice _device;
+        private readonly GattDeviceService _service;
+        private readonly GattCharacteristic _characteristic;
+        private readonly Windows.Foundation.TypedEventHandler<GattCharacteristic, GattValueChangedEventArgs> _handler;
         private int _disposed;
+        private int _cachedBatteryPercent = -1;
+        private long _lastUpdatedUtcTicks;
+
+        public GattSubscription(
+            string interfacePath,
+            BluetoothLEDevice device,
+            GattDeviceService service,
+            GattCharacteristic characteristic,
+            Windows.Foundation.TypedEventHandler<GattCharacteristic, GattValueChangedEventArgs> handler)
+        {
+            InterfacePath = interfacePath;
+            _device = device;
+            _service = service;
+            _characteristic = characteristic;
+            _handler = handler;
+            _characteristic.ValueChanged += _handler;
+        }
+
+        public string InterfacePath { get; }
+
+        public int? CachedBatteryPercent
+        {
+            get
+            {
+                var value = Volatile.Read(ref _cachedBatteryPercent);
+                return value is >= 0 and <= 100 ? value : null;
+            }
+        }
+
+        public DateTime LastUpdatedUtc => new(Volatile.Read(ref _lastUpdatedUtcTicks), DateTimeKind.Utc);
+
+        public void UpdateCachedBattery(int? batteryPercent)
+        {
+            if (batteryPercent is >= 0 and <= 100)
+            {
+                Volatile.Write(ref _cachedBatteryPercent, batteryPercent.Value);
+                Volatile.Write(ref _lastUpdatedUtcTicks, DateTime.UtcNow.Ticks);
+            }
+        }
 
         public void Dispose()
         {
@@ -375,139 +381,14 @@ internal sealed class WindowsBluetoothGattBatteryReader : IWindowsGattBatteryRea
 
             try
             {
-                BluetoothGATTUnregisterEvent(eventHandle, GattFlagNone);
+                _characteristic.ValueChanged -= _handler;
             }
-            finally
+            catch
             {
-                deviceHandle.Dispose();
             }
+
+            _service.Dispose();
+            _device.Dispose();
         }
     }
-
-    private delegate void GattEventCallback(
-        BTH_LE_GATT_EVENT_TYPE eventType,
-        IntPtr eventOutput,
-        IntPtr context);
-
-    private enum BTH_LE_GATT_EVENT_TYPE
-    {
-        CharacteristicValueChanged = 0
-    }
-
-    [StructLayout(LayoutKind.Explicit, Size = 20)]
-    private struct BTH_LE_UUID
-    {
-        [FieldOffset(0)]
-        public byte IsShortUuid;
-
-        [FieldOffset(4)]
-        public ushort ShortUuid;
-
-        [FieldOffset(4)]
-        public Guid LongUuid;
-
-        public readonly bool IsShort(ushort value)
-        {
-            return IsShortUuid != 0 && ShortUuid == value;
-        }
-    }
-
-    [StructLayout(LayoutKind.Explicit, Size = 24)]
-    private struct BTH_LE_GATT_SERVICE
-    {
-        [FieldOffset(0)]
-        public BTH_LE_UUID ServiceUuid;
-
-        [FieldOffset(20)]
-        public ushort AttributeHandle;
-    }
-
-    [StructLayout(LayoutKind.Explicit, Size = 36)]
-    private struct BTH_LE_GATT_CHARACTERISTIC
-    {
-        [FieldOffset(0)]
-        public ushort ServiceHandle;
-
-        [FieldOffset(4)]
-        public BTH_LE_UUID CharacteristicUuid;
-
-        [FieldOffset(24)]
-        public ushort AttributeHandle;
-
-        [FieldOffset(26)]
-        public ushort CharacteristicValueHandle;
-
-        [FieldOffset(28)]
-        public byte IsBroadcastable;
-
-        [FieldOffset(29)]
-        public byte IsReadable;
-
-        [FieldOffset(30)]
-        public byte IsWritable;
-
-        [FieldOffset(31)]
-        public byte IsWritableWithoutResponse;
-
-        [FieldOffset(32)]
-        public byte IsSignedWritable;
-
-        [FieldOffset(33)]
-        public byte IsNotifiable;
-
-        [FieldOffset(34)]
-        public byte IsIndicatable;
-
-        [FieldOffset(35)]
-        public byte HasExtendedProperties;
-    }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern SafeFileHandle CreateFile(
-        string fileName,
-        uint desiredAccess,
-        uint shareMode,
-        IntPtr securityAttributes,
-        uint creationDisposition,
-        uint flagsAndAttributes,
-        IntPtr templateFile);
-
-    [DllImport("BluetoothApis.dll")]
-    private static extern int BluetoothGATTGetServices(
-        SafeFileHandle device,
-        ushort servicesBufferCount,
-        [Out] BTH_LE_GATT_SERVICE[]? servicesBuffer,
-        out ushort servicesBufferActual,
-        uint flags);
-
-    [DllImport("BluetoothApis.dll")]
-    private static extern int BluetoothGATTGetCharacteristics(
-        SafeFileHandle device,
-        ref BTH_LE_GATT_SERVICE service,
-        ushort characteristicsBufferCount,
-        [Out] BTH_LE_GATT_CHARACTERISTIC[]? characteristicsBuffer,
-        out ushort characteristicsBufferActual,
-        uint flags);
-
-    [DllImport("BluetoothApis.dll")]
-    private static extern int BluetoothGATTGetCharacteristicValue(
-        SafeFileHandle device,
-        ref BTH_LE_GATT_CHARACTERISTIC characteristic,
-        uint characteristicValueDataSize,
-        IntPtr characteristicValue,
-        out ushort characteristicValueSizeRequired,
-        uint flags);
-
-    [DllImport("BluetoothApis.dll")]
-    private static extern int BluetoothGATTRegisterEvent(
-        SafeFileHandle service,
-        BTH_LE_GATT_EVENT_TYPE eventType,
-        IntPtr eventParameter,
-        GattEventCallback callback,
-        IntPtr callbackContext,
-        out IntPtr eventHandle,
-        uint flags);
-
-    [DllImport("BluetoothApis.dll")]
-    private static extern int BluetoothGATTUnregisterEvent(IntPtr eventHandle, uint flags);
 }

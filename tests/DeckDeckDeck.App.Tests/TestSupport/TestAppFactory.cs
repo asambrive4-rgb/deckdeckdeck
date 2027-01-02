@@ -104,8 +104,7 @@ internal static class TestAppFactory
             createPasteSelectionCompletion
                 ?? (() => completePasteSelection ?? (() => { })));
         var actionExecutionCoordinator = new ActionExecutionCoordinator(
-            new LoadSettingsUseCase(services.SettingsRepository),
-            new PrepareSnippetActionUseCase(),
+            services.SettingsRepository,
             composition.ExecuteSnippetActionUseCase,
             callbacks,
             message => viewModel?.ReportBackgroundStatus(message),
@@ -158,7 +157,7 @@ internal static class TestAppFactory
                 effectiveStartupRegistrationUseCase);
 
         return new SettingsViewModel(
-            new LoadSettingsUseCase(services.SettingsRepository),
+            services.SettingsRepository,
             effectiveSaveAppPreferencesUseCase,
             createManualBackupUseCase ?? new CreateManualBackupUseCase(effectiveBackupGateway),
             restoreBackupUseCase ?? new RestoreBackupUseCase(effectiveBackupGateway),

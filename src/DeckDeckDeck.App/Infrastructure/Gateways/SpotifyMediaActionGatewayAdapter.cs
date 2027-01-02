@@ -15,14 +15,6 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
     private const string PlayerEndpoint = "https://api.spotify.com/v1/me/player";
     private const string DevicesEndpoint = "https://api.spotify.com/v1/me/player/devices";
 
-    private static readonly HttpClient SharedHttpClient = new(new SocketsHttpHandler
-    {
-        PooledConnectionLifetime = TimeSpan.FromMinutes(2)
-    })
-    {
-        Timeout = TimeSpan.FromSeconds(15)
-    };
-
     private readonly HttpClient _httpClient;
     private readonly ISpotifyAppLaunchGateway _spotifyAppLaunchService;
     private readonly TimeSpan _devicePollingDelay;
@@ -38,7 +30,7 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         int devicePollingAttempts = 10)
     {
         _settingsService = settingsService;
-        _httpClient = httpClient ?? SharedHttpClient;
+        _httpClient = httpClient ?? SpotifyConnectionGatewayAdapter.SharedHttpClient;
         _spotifyAppLaunchService = spotifyAppLaunchService ?? new SpotifyAppLaunchGatewayAdapter();
         _devicePollingDelay = devicePollingDelay ?? TimeSpan.FromMilliseconds(500);
         _devicePollingAttempts = devicePollingAttempts;
@@ -454,11 +446,41 @@ public sealed class SpotifyMediaActionGatewayAdapter : ISpotifyMediaActionGatewa
         CancellationToken cancellationToken)
     {
         using var request = CreateRequest(method, url, accessToken);
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await SendWithSingleRateLimitRetryAsync(request, method, url, accessToken, cancellationToken);
 
         return response.IsSuccessStatusCode
             ? SpotifyCommandHttpResult.Success(response.StatusCode)
             : SpotifyCommandHttpResult.Failure(GetFriendlyApiError(response.StatusCode), response.StatusCode);
+    }
+
+    private async Task<HttpResponseMessage> SendWithSingleRateLimitRetryAsync(
+        HttpRequestMessage initialRequest,
+        HttpMethod method,
+        string url,
+        string accessToken,
+        CancellationToken cancellationToken)
+    {
+        var response = await _httpClient.SendAsync(initialRequest, cancellationToken);
+        if (response.StatusCode != HttpStatusCode.TooManyRequests)
+        {
+            return response;
+        }
+
+        // Spotify API 429 응답 시 Retry-After 헤더(최대 3초 상한)를 존중해 1회 재시도한다.
+        var retryAfter = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(1);
+        if (retryAfter <= TimeSpan.Zero)
+        {
+            retryAfter = TimeSpan.FromSeconds(1);
+        }
+        else if (retryAfter > TimeSpan.FromSeconds(3))
+        {
+            retryAfter = TimeSpan.FromSeconds(3);
+        }
+
+        response.Dispose();
+        await Task.Delay(retryAfter, cancellationToken);
+        using var retryRequest = CreateRequest(method, url, accessToken);
+        return await _httpClient.SendAsync(retryRequest, cancellationToken);
     }
 
     private static HttpRequestMessage CreateRequest(HttpMethod method, string url, string accessToken)

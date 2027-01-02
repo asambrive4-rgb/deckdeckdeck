@@ -134,7 +134,7 @@ internal sealed class MainViewModelViewFactory
         Action afterSave)
     {
         return new SettingsViewModel(
-            _dependencies.LoadSettingsUseCase,
+            _dependencies.SettingsRepository,
             _dependencies.SaveAppPreferencesUseCase,
             _dependencies.CreateManualBackupUseCase,
             _dependencies.RestoreBackupUseCase,
@@ -157,7 +157,7 @@ internal sealed class MainViewModelViewFactory
         Action notifyHotkeysChanged)
     {
         return new HotkeyListViewModel(
-            _dependencies.LoadHotkeyActionsUseCase.Execute(),
+            _dependencies.HotkeyActionRepository.GetAll(),
             _dependencies.SetHotkeyActionEnabledUseCase,
             _dependencies.DeleteHotkeyActionUseCase,
             _dependencies.DialogAdapter,
@@ -178,7 +178,7 @@ internal sealed class MainViewModelViewFactory
     {
         return new HotkeyEditViewModel(
             action,
-            _dependencies.LoadHotkeyActionEditorStateUseCase.Execute(),
+            new HotkeyActionEditorState(SpotifyConnectionState.FromSettings(_dependencies.SettingsRepository.Load())),
             _dependencies.SaveHotkeyActionUseCase,
             _dependencies.DeleteHotkeyActionUseCase,
             _dependencies.DialogAdapter,

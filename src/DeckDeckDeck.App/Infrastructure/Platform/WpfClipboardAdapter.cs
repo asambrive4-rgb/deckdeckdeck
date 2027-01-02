@@ -165,8 +165,12 @@ public sealed class WpfClipboardAdapter : IClipboardAdapter, IClipboardImageRead
         }
 
         var utcNow = DateTime.UtcNow;
-        CleanupStaleTempFiles(managedTempDir, StaleTempFileMaxAge, utcNow);
-        CleanupStaleTempFiles(Path.GetTempPath(), StaleTempFileMaxAge, utcNow);
+        var rootTemp = Path.GetTempPath();
+        _ = Task.Run(() =>
+        {
+            CleanupStaleTempFiles(managedTempDir, StaleTempFileMaxAge, utcNow);
+            CleanupStaleTempFiles(rootTemp, StaleTempFileMaxAge, utcNow);
+        });
     }
 
     internal static void CleanupStaleTempFiles(string directory, TimeSpan maxAge, DateTime utcNow)
@@ -265,16 +269,22 @@ public sealed class WpfClipboardAdapter : IClipboardAdapter, IClipboardImageRead
 
     private static async Task<T> ExecuteWithRetryAsync<T>(Func<T> operation, CancellationToken cancellationToken)
     {
+        var dispatcher = Application.Current?.Dispatcher;
         for (var attempt = 1; ; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
+                // 비-UI(MTA) 스레드에서 복원이 실행돼도 STA ThreadStateException이 나지 않도록 Dispatcher로 마샬링한다.
+                if (dispatcher is not null && !dispatcher.CheckAccess())
+                {
+                    return await dispatcher.InvokeAsync(operation, System.Windows.Threading.DispatcherPriority.Normal, cancellationToken);
+                }
+
                 return operation();
             }
             catch (COMException ex) when (ex.HResult == ClipboardCantOpenHResult && attempt < MaxRetryCount)
             {
-                // SynchronizationContext를 유지한 채 비동기 대기하여 STA UI 스레드 멈춤을 방지한다.
                 await Task.Delay(RetryDelayMs, cancellationToken);
             }
         }

@@ -1,4 +1,4 @@
-// 역할: 프로그램 시작 시 수행된 데이터 정리 및 이전 작업의 상태 기록을 관리합니다.
+// 역할: 프로그램 시작 시 수행된 데이터 정리 및 이전 작업의 상태 기록을 단일 키 조회로 빠르게 관리합니다.
 using System.Globalization;
 using DeckDeckDeck.App.Data;
 using DeckDeckDeck.App.UseCases.Ports;
@@ -18,13 +18,10 @@ public sealed class StartupMaintenanceStateRepository : IStartupMaintenanceState
 
     public int GetCompletedVersion(string maintenanceKey)
     {
-        var entries = _entryRepository.LoadAll();
-        var key = GetSettingKey(maintenanceKey);
-
-        return entries.TryGetValue(key, out var value)
-            && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var version)
-                ? version
-                : 0;
+        var value = _entryRepository.TryGetValue(GetSettingKey(maintenanceKey));
+        return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var version)
+            ? version
+            : 0;
     }
 
     public void SetCompletedVersion(string maintenanceKey, int version)
@@ -34,8 +31,6 @@ public sealed class StartupMaintenanceStateRepository : IStartupMaintenanceState
             version.ToString(CultureInfo.InvariantCulture));
     }
 
-    private static string GetSettingKey(string maintenanceKey)
-    {
-        return $"{KeyPrefix}{maintenanceKey}";
-    }
+    private static string GetSettingKey(string maintenanceKey) =>
+        $"{KeyPrefix}{maintenanceKey}";
 }

@@ -60,7 +60,22 @@ public sealed class LoadSnippetEditorStateUseCase
         var settings = _settingsStore.Load();
         var isSlotEnabled = !settings.EnabledSnippetSlotKeys.TryGetValue(request.SlotKey, out var enabled)
             || enabled;
-        var allCategorySnippets = _snippetRepository.GetAllByCategoryId(request.CategoryId);
+
+        // 카테고리 목록이 있으면 전체 스니펫을 1회만 조회하고 ToLookup으로 O(N) 처리해 4회 중복 DB 조회를 제거한다.
+        IReadOnlyList<Snippet>? allSnippets = null;
+        IReadOnlyList<Snippet> allCategorySnippets;
+        if (_categoryRepository is not null)
+        {
+            allSnippets = _snippetRepository.GetAll();
+            allCategorySnippets = allSnippets
+                .Where(snippet => snippet.CategoryId == request.CategoryId)
+                .ToList();
+        }
+        else
+        {
+            allCategorySnippets = _snippetRepository.GetAllByCategoryId(request.CategoryId);
+        }
+
         var currentContainerSnippets = allCategorySnippets
             .Where(snippet => snippet.ParentSnippetId == request.ParentSnippetId)
             .ToList();
@@ -81,10 +96,12 @@ public sealed class LoadSnippetEditorStateUseCase
             .FirstOrDefault(static p => !string.IsNullOrWhiteSpace(p));
 
         var existingDescendantCount = request.SnippetId.HasValue
-            ? _snippetRepository.CountDescendants(request.SnippetId.Value)
+            ? CountDescendantsInMemory(allCategorySnippets, request.SnippetId.Value)
             : 0;
 
-        var transferContainers = BuildTransferContainers(request);
+        var transferContainers = allSnippets is not null
+            ? BuildTransferContainers(allSnippets, request)
+            : null;
 
         return new SnippetEditorState(
             isSlotEnabled,
@@ -96,7 +113,33 @@ public sealed class LoadSnippetEditorStateUseCase
             existingDescendantCount);
     }
 
-    private IReadOnlyList<TransferContainerState>? BuildTransferContainers(LoadSnippetEditorStateRequest request)
+    private static int CountDescendantsInMemory(IReadOnlyList<Snippet> categorySnippets, Guid rootId)
+    {
+        var childrenByParent = categorySnippets
+            .Where(s => s.ParentSnippetId.HasValue)
+            .ToLookup(s => s.ParentSnippetId!.Value);
+        var count = 0;
+        var visited = new HashSet<Guid> { rootId };
+        var queue = new Queue<Guid>();
+        queue.Enqueue(rootId);
+        while (queue.Count > 0)
+        {
+            foreach (var child in childrenByParent[queue.Dequeue()])
+            {
+                if (visited.Add(child.Id))
+                {
+                    count++;
+                    queue.Enqueue(child.Id);
+                }
+            }
+        }
+
+        return count;
+    }
+
+    private IReadOnlyList<TransferContainerState>? BuildTransferContainers(
+        IReadOnlyList<Snippet> allSnippets,
+        LoadSnippetEditorStateRequest request)
     {
         if (_categoryRepository is null)
         {
@@ -104,15 +147,13 @@ public sealed class LoadSnippetEditorStateUseCase
         }
 
         var categories = _categoryRepository.GetAll();
-        var allSnippets = _snippetRepository.GetAll();
+        var snippetsByCategory = allSnippets.ToLookup(snippet => snippet.CategoryId);
         var excludedFolderIds = CollectExcludedFolderIds(allSnippets, request.SnippetId);
         var containers = new List<TransferContainerState>();
 
         foreach (var category in categories)
         {
-            var categorySnippets = allSnippets
-                .Where(snippet => snippet.CategoryId == category.Id)
-                .ToList();
+            var categorySnippets = snippetsByCategory[category.Id].ToList();
 
             AddContainerAndFolders(
                 containers,

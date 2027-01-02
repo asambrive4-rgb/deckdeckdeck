@@ -8,7 +8,7 @@ using DeckDeckDeck.App.UseCases.Ports;
 
 namespace DeckDeckDeck.App.Infrastructure.Gateways;
 
-public sealed class ClipboardPasteGateway : IClipboardPasteGateway, IFilePasteGateway
+public sealed class ClipboardPasteGateway : IClipboardPasteGateway, IFilePasteGateway, IDisposable
 {
     private static readonly TimeSpan DefaultPasteDelay = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan DefaultRestoreDelay = TimeSpan.FromMilliseconds(500);
@@ -22,6 +22,7 @@ public sealed class ClipboardPasteGateway : IClipboardPasteGateway, IFilePasteGa
     private readonly TimeSpan _restoreDelay;
     private readonly SemaphoreSlim _pasteLock = new(1, 1);
     private PendingClipboardRestore? _pendingRestore;
+    private bool _disposed;
 
     public ClipboardPasteGateway()
         : this(
@@ -48,6 +49,48 @@ public sealed class ClipboardPasteGateway : IClipboardPasteGateway, IFilePasteGa
         _pasteDelay = pasteDelay ?? DefaultPasteDelay;
         _restoreDelay = restoreDelay ?? DefaultRestoreDelay;
         _getClipboardSequenceNumber = getClipboardSequenceNumber ?? (static () => 0u);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        FlushPendingRestoreOnExit();
+        _pasteLock.Dispose();
+    }
+
+    internal void FlushPendingRestoreOnExit()
+    {
+        PendingClipboardRestore? pending;
+        if (!_pasteLock.Wait(TimeSpan.FromMilliseconds(200)))
+        {
+            return;
+        }
+
+        try
+        {
+            pending = TakePendingRestoreLocked();
+            if (pending is not null
+                && _getClipboardSequenceNumber() == pending.SequenceAfterSet)
+            {
+                try
+                {
+                    _clipboardAdapter.SetDataObject(pending.Backup);
+                }
+                catch
+                {
+                    // Best-effort clipboard restore on shutdown.
+                }
+            }
+        }
+        finally
+        {
+            _pasteLock.Release();
+        }
     }
 
     public Task<bool> PasteSnippetAsync(Snippet snippet, IntPtr targetWindowHandle, AppSettings settings)

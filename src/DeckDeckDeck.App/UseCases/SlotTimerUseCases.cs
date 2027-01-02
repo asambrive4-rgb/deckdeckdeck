@@ -11,16 +11,7 @@ public sealed class SlotTimerStateChangedEventArgs(SlotKey slotKey, SlotTimerSta
     public SlotTimerState State { get; } = state;
 }
 
-public interface ISlotTimerUseCases
-{
-    event EventHandler<SlotTimerStateChangedEventArgs>? TimerStateChanged;
-    SlotTimerState GetTimerState(SlotKey slotKey);
-    bool IsRunning(SlotKey slotKey);
-    void StartTimer(SlotKey slotKey, TimeSpan duration);
-    void StopTimer(SlotKey slotKey);
-}
-
-public sealed class SlotTimerUseCases : ISlotTimerUseCases, IDisposable
+public sealed class SlotTimerUseCases : IDisposable
 {
     private readonly IToastNotificationPort _toastPort;
     private readonly ConcurrentDictionary<SlotKey, ActiveTimerInfo> _activeTimers = new();

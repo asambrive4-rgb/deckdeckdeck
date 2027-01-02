@@ -118,9 +118,45 @@ public sealed class WindowsBluetoothAudioStatusGatewayTests
         Assert.Equal(1, sony.ReadCount);
     }
 
+    [Fact]
+    public async Task GetCurrentAsync_SkipsGattAndSonyAndSuppressesInvalidationsWhileControlInProgress()
+    {
+        var endpoint = new FakeEndpointMonitor();
+        var catalog = new FakeDeviceCatalog(Resolution(Device(null, "gatt-path")));
+        var gatt = new FakeGattBatteryReader(66);
+        var sony = new FakeSonyBatteryReader(88);
+        using var gateway = new WindowsBluetoothAudioStatusGateway(endpoint, catalog, gatt, sonyBatteryReader: sony);
+
+        var invalidations = 0;
+        gateway.StatusInvalidated += (_, _) => invalidations++;
+        gateway.StartMonitoring();
+
+        gateway.OnExternalControlActivityChanged(inProgress: true);
+        endpoint.Invalidate();
+        catalog.Invalidate();
+        Assert.Equal(0, invalidations);
+
+        var duringControl = await gateway.GetCurrentAsync();
+        Assert.Null(duringControl.BatteryPercent);
+        Assert.Equal(0, gatt.ReadCount);
+        Assert.Equal(0, sony.ReadCount);
+
+        gateway.OnExternalControlActivityChanged(inProgress: false);
+        Assert.Equal(1, invalidations);
+        Assert.Equal(1, sony.InvalidateCount);
+
+        var afterControl = await gateway.GetCurrentAsync();
+        Assert.Equal(66, afterControl.BatteryPercent);
+        Assert.Equal(1, gatt.ReadCount);
+    }
+
     private sealed class FakeSonyBatteryReader(int? battery) : IWindowsSonyBatteryReader
     {
         public int ReadCount { get; private set; }
+
+        public int InvalidateCount { get; private set; }
+
+        public void InvalidateFailureCache() => InvalidateCount++;
 
         public Task<int?> ReadBatteryAsync(ulong bluetoothAddress, CancellationToken cancellationToken)
         {

@@ -13,8 +13,9 @@ public sealed class SpotifyConnectionGatewayAdapter : ISpotifyConnectionGateway
     private const string TokenEndpoint = "https://accounts.spotify.com/api/token";
     private const string Scopes = "user-read-playback-state user-modify-playback-state";
 
-    private static readonly HttpClient SharedHttpClient = new(new SocketsHttpHandler
+    internal static readonly HttpClient SharedHttpClient = new(new SocketsHttpHandler
     {
+        AutomaticDecompression = System.Net.DecompressionMethods.All,
         PooledConnectionLifetime = TimeSpan.FromMinutes(2)
     })
     {

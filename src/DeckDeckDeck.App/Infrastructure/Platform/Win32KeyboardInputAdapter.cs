@@ -49,9 +49,16 @@ public sealed class Win32KeyboardInputAdapter : IWin32KeyboardInputAdapter
         }
     }
 
-    private static User32.Input CreateKeyInput(ushort virtualKey, bool keyUp)
+    internal static User32.Input CreateKeyInput(ushort virtualKey, bool keyUp)
     {
         var scanCode = (ushort)(User32.MapVirtualKey(virtualKey, 0) & 0xFF);
+        var flags = keyUp ? Win32Constants.KeyeventfKeyup : 0u;
+        if (IsExtendedKey(virtualKey))
+        {
+            // 오른쪽 Alt·좌/우 Win은 확장 키 플래그가 빠져 있으면 대상 앱에서 키 고착이 발생할 수 있다.
+            flags |= Win32Constants.KeyeventfExtendedkey;
+        }
+
         return new User32.Input
         {
             Type = Win32Constants.InputKeyboard,
@@ -61,9 +68,14 @@ public sealed class Win32KeyboardInputAdapter : IWin32KeyboardInputAdapter
                 {
                     VirtualKey = virtualKey,
                     ScanCode = scanCode,
-                    Flags = keyUp ? Win32Constants.KeyeventfKeyup : 0
+                    Flags = flags
                 }
             }
         };
     }
+
+    private static bool IsExtendedKey(ushort virtualKey) =>
+        virtualKey is Win32Constants.VkRMenu
+            or Win32Constants.VkLWin
+            or Win32Constants.VkRWin;
 }

@@ -1,4 +1,4 @@
-// 역할: 3x3 그리드에 배치되는 개별 슬롯 타일의 텍스트, 아이콘, 타이머 상태 및 클릭 동작을 관리하는 화면 모델입니다.
+// 역할: 3x3 그리드에 배치되는 개별 슬롯 타일의 텍스트, 아이콘, 타이머 상태 및 클릭 동작을 CommunityToolkit.Mvvm 기반으로 관리하는 화면 모델입니다.
 using System.Windows.Input;
 using System.Windows.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -7,17 +7,32 @@ using DeckDeckDeck.App.Models;
 
 namespace DeckDeckDeck.App.ViewModels;
 
-public sealed class SlotViewModel : ObservableObject
+public sealed partial class SlotViewModel : ObservableObject
 {
     private readonly Action<SlotKey> _onSelected;
     private ImageSource? _thumbnailSource;
     private int _thumbnailLoadGeneration;
-    private bool _isDropHighlight;
-    private bool _isDragging;
     private int _suppressSelectCount;
+
+    [ObservableProperty]
+    private bool _isDropHighlight;
+
+    [ObservableProperty]
+    private bool _isDragging;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayText))]
     private bool _isTimerRunning;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayText))]
     private string? _formattedTimerRemaining;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayText))]
     private bool _isCategoryView;
+
+    [ObservableProperty]
     private bool _isTimerSlot;
 
     public SlotViewModel(
@@ -86,60 +101,6 @@ public sealed class SlotViewModel : ObservableObject
     public bool CanStartDrag => IsEnabledSlot && !IsEmpty;
 
     public bool CanAcceptDrop => IsEnabledSlot;
-
-    public bool IsDropHighlight
-    {
-        get => _isDropHighlight;
-        set => SetProperty(ref _isDropHighlight, value);
-    }
-
-    public bool IsDragging
-    {
-        get => _isDragging;
-        set => SetProperty(ref _isDragging, value);
-    }
-
-    public bool IsTimerRunning
-    {
-        get => _isTimerRunning;
-        set
-        {
-            if (SetProperty(ref _isTimerRunning, value))
-            {
-                OnPropertyChanged(nameof(DisplayText));
-            }
-        }
-    }
-
-    public string? FormattedTimerRemaining
-    {
-        get => _formattedTimerRemaining;
-        set
-        {
-            if (SetProperty(ref _formattedTimerRemaining, value))
-            {
-                OnPropertyChanged(nameof(DisplayText));
-            }
-        }
-    }
-
-    public bool IsCategoryView
-    {
-        get => _isCategoryView;
-        set
-        {
-            if (SetProperty(ref _isCategoryView, value))
-            {
-                OnPropertyChanged(nameof(DisplayText));
-            }
-        }
-    }
-
-    public bool IsTimerSlot
-    {
-        get => _isTimerSlot;
-        set => SetProperty(ref _isTimerSlot, value);
-    }
 
     public bool IsFolderSlot { get; init; }
 

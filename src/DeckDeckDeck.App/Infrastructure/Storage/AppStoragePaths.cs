@@ -103,6 +103,45 @@ public sealed class AppStoragePaths
         Directory.CreateDirectory(TempPath);
     }
 
+    public void CleanupStaleTempDirectories(TimeSpan? maxAge = null)
+    {
+        if (!Directory.Exists(TempPath))
+        {
+            return;
+        }
+
+        var threshold = DateTime.UtcNow - (maxAge ?? TimeSpan.FromHours(24));
+        string[] managedPrefixes = ["backup-", "restore-", "snippet-import-"];
+
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(TempPath))
+            {
+                try
+                {
+                    var name = Path.GetFileName(dir);
+                    if (!managedPrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    if (Directory.GetLastWriteTimeUtc(dir) <= threshold)
+                    {
+                        Directory.Delete(dir, recursive: true);
+                    }
+                }
+                catch
+                {
+                    // 사용 중이거나 삭제할 수 없는 고아 임시 폴더는 무시한다.
+                }
+            }
+        }
+        catch
+        {
+            // 임시 폴더 정리 실패는 앱 시작을 막지 않는다.
+        }
+    }
+
     private static bool TryGetLegacyManagedRelativePath(string fullPath, out string relativePath)
     {
         relativePath = string.Empty;

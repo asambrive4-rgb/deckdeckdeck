@@ -128,7 +128,7 @@
                                                    Style="{StaticResource Deck.SlotTitleTextStyle}"
                                                    Width="{Binding ActualWidth, ElementName=SlotContentGrid}"
                                                    LineHeight="22"
-                                                   LineStackingStrategy="BlockLineHeight"
+                                                   LineStackingStrategy="MaxHeight"
                                                    MaxHeight="66"
                                                    TextWrapping="Wrap"
                                                    Text="{Binding DisplayText}" />

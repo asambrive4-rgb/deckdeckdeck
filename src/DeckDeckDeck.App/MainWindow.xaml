@@ -474,7 +474,8 @@
                 <Border Grid.Row="1"
                         Style="{StaticResource Deck.AppContentBorderStyle}">
                     <Grid>
-                        <navigation:CachingContentControl Content="{Binding CurrentViewModel}" />
+                        <navigation:CachingContentControl Content="{Binding CurrentViewModel}"
+                                                          CacheInvalidationVersion="{Binding ViewCacheInvalidationVersion}" />
 
                         <!-- 실행 결과·오류 플로팅 토스트 -->
                         <Button HorizontalAlignment="Center"
@@ -492,26 +493,25 @@
                                             CornerRadius="14"
                                             BorderThickness="{StaticResource Deck.Thickness.Border}"
                                             MaxWidth="380">
-                                        <Border.Effect>
-                                            <DropShadowEffect BlurRadius="14"
-                                                              ShadowDepth="3"
-                                                              Opacity="0.18"
-                                                              Color="#1E1B18" />
-                                        </Border.Effect>
                                         <Border.Style>
                                             <Style TargetType="{x:Type Border}">
                                                 <Setter Property="Background" Value="{StaticResource Deck.Brush.Background.Surface}" />
                                                 <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Line.Strong}" />
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding IsToastError}" Value="True">
-                                                        <Setter Property="Background" Value="#FFF1EE" />
-                                                        <Setter Property="BorderBrush" Value="#C83E32" />
+                                                        <Setter Property="Background" Value="{StaticResource Deck.Brush.Background.ToastError}" />
+                                                        <Setter Property="BorderBrush" Value="{StaticResource Deck.Brush.Border.ToastError}" />
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </Border.Style>
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Border Width="8"
+                                        <Grid VerticalAlignment="Center">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border Grid.Column="0"
+                                                    Width="8"
                                                     Height="8"
                                                     CornerRadius="4"
                                                     Margin="0,0,8,0"
@@ -521,13 +521,14 @@
                                                         <Setter Property="Background" Value="{StaticResource Deck.Brush.Brand.Accent}" />
                                                         <Style.Triggers>
                                                             <DataTrigger Binding="{Binding IsToastError}" Value="True">
-                                                                <Setter Property="Background" Value="#C83E32" />
+                                                                <Setter Property="Background" Value="{StaticResource Deck.Brush.Border.ToastError}" />
                                                             </DataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
                                                 </Border.Style>
                                             </Border>
-                                            <TextBlock Text="{Binding ToastMessage}"
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding ToastMessage}"
                                                        FontSize="12"
                                                        FontWeight="SemiBold"
                                                        TextWrapping="Wrap"
@@ -538,13 +539,13 @@
                                                         <Setter Property="Foreground" Value="{StaticResource Deck.Brush.Text.Primary}" />
                                                         <Style.Triggers>
                                                             <DataTrigger Binding="{Binding IsToastError}" Value="True">
-                                                                <Setter Property="Foreground" Value="#8F221A" />
+                                                                <Setter Property="Foreground" Value="{StaticResource Deck.Brush.Text.ToastError}" />
                                                             </DataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
-                                        </StackPanel>
+                                        </Grid>
                                     </Border>
                                 </ControlTemplate>
                             </Button.Template>

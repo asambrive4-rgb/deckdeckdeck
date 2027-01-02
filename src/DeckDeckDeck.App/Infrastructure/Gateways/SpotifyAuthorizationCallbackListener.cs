@@ -30,6 +30,7 @@ internal sealed record SpotifyAuthorizationCallbackResult(
 internal sealed class SpotifyAuthorizationCallbackListener : ISpotifyAuthorizationCallbackListener
 {
     private static readonly TimeSpan DefaultCallbackTimeout = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan PerConnectionReadTimeout = TimeSpan.FromSeconds(5);
 
     public async Task<SpotifyAuthorizationCallbackResult> WaitForCallbackAsync(
         Uri redirectUri,
@@ -40,41 +41,54 @@ internal sealed class SpotifyAuthorizationCallbackListener : ISpotifyAuthorizati
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(DefaultCallbackTimeout);
         var effectiveToken = timeoutCts.Token;
+        var resultTcs = new TaskCompletionSource<SpotifyAuthorizationCallbackResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
 
         try
         {
             listener = new TcpListener(IPAddress.Loopback, redirectUri.Port);
             listener.Start();
 
-            // 브라우저의 빈 사전연결(preconnect)이나 /favicon.ico 요청을 무시하고 실제 콜백 경로를 수신한다.
-            while (true)
+            // Chrome/Edge의 유휴 사전연결(preconnect)이 실제 콜백을 막지 않도록 연결별 5초 타임아웃과 병렬 처리를 적용한다.
+            var acceptLoop = Task.Run(async () =>
             {
-                using var client = await listener.AcceptTcpClientAsync(effectiveToken);
-                using var stream = client.GetStream();
-                using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-
-                var requestLine = await reader.ReadLineAsync(effectiveToken);
-                if (string.IsNullOrWhiteSpace(requestLine))
+                while (!effectiveToken.IsCancellationRequested && !resultTcs.Task.IsCompleted)
                 {
-                    continue;
+                    TcpClient client;
+                    try
+                    {
+                        client = await listener.AcceptTcpClientAsync(effectiveToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        break;
+                    }
+                    catch (SocketException ex)
+                    {
+                        if (!resultTcs.Task.IsCompleted)
+                        {
+                            resultTcs.TrySetException(ex);
+                        }
+
+                        break;
+                    }
+
+                    _ = HandleClientAsync(client, redirectUri, expectedState, resultTcs, effectiveToken);
                 }
+            }, CancellationToken.None);
 
-                // 브라우저가 ERR_CONNECTION_RESET을 표시하지 않도록 요청 헤더 끝까지 소비한다.
-                await DrainHeadersAsync(reader, effectiveToken);
+            using var registration = effectiveToken.Register(() =>
+                resultTcs.TrySetCanceled(effectiveToken));
 
-                if (IsIgnoredAuxiliaryRequest(redirectUri, requestLine))
-                {
-                    await WriteNotFoundResponseAsync(stream, effectiveToken);
-                    TryShutdownSend(client);
-                    continue;
-                }
-
-                var result = ParseRequestLine(redirectUri, requestLine, expectedState);
-                await WriteBrowserResponseAsync(stream, result.Succeeded, effectiveToken);
-                TryShutdownSend(client);
-
-                return result;
-            }
+            var result = await resultTcs.Task.ConfigureAwait(false);
+            timeoutCts.Cancel();
+            listener.Stop();
+            _ = acceptLoop;
+            return result;
         }
         catch (OperationCanceledException)
         {
@@ -93,6 +107,53 @@ internal sealed class SpotifyAuthorizationCallbackListener : ISpotifyAuthorizati
         finally
         {
             listener?.Stop();
+        }
+    }
+
+    private static async Task HandleClientAsync(
+        TcpClient client,
+        Uri redirectUri,
+        string expectedState,
+        TaskCompletionSource<SpotifyAuthorizationCallbackResult> resultTcs,
+        CancellationToken outerToken)
+    {
+        try
+        {
+            using (client)
+            using (var connectionCts = CancellationTokenSource.CreateLinkedTokenSource(outerToken))
+            {
+                connectionCts.CancelAfter(PerConnectionReadTimeout);
+                var token = connectionCts.Token;
+
+                using var stream = client.GetStream();
+                using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+
+                var requestLine = await reader.ReadLineAsync(token).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(requestLine))
+                {
+                    return;
+                }
+
+                // 브라우저가 ERR_CONNECTION_RESET을 표시하지 않도록 요청 헤더 끝까지 소비한다.
+                await DrainHeadersAsync(reader, token).ConfigureAwait(false);
+
+                if (IsIgnoredAuxiliaryRequest(redirectUri, requestLine))
+                {
+                    await WriteNotFoundResponseAsync(stream, token).ConfigureAwait(false);
+                    TryShutdownSend(client);
+                    return;
+                }
+
+                var result = ParseRequestLine(redirectUri, requestLine, expectedState);
+                await WriteBrowserResponseAsync(stream, result.Succeeded, token).ConfigureAwait(false);
+                TryShutdownSend(client);
+
+                resultTcs.TrySetResult(result);
+            }
+        }
+        catch
+        {
+            // 빈 사전연결 타임아웃·중단된 보조 요청은 무시하고 실제 콜백 대기를 유지한다.
         }
     }
 

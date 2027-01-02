@@ -214,7 +214,6 @@ public sealed partial class SnippetEditViewModel
             ErrorMessage = string.Empty;
             var summary = $"{SnippetTitle} (총 {result.ItemCount}개 항목)을(를) 내보냈습니다.";
             _showStatus(summary);
-            _dialogService.ShowInformation("내보내기 완료", $"{summary}\n다른 PC의 DeckDeckDeck에서 원하는 슬롯을 열어 '파일에서 가져오기 (.zip)'를 눌러 주세요.");
         }
         catch (Exception ex)
         {

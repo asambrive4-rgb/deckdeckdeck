@@ -1,4 +1,4 @@
-// 역할: 화면 이동 제어기(Navigator)가 필요로 하는 화면 생성 팩토리 및 의존성들을 묶어둔 데이터 구조입니다.
+// 역할: 화면 이동 제어기(Navigator)가 필요로 하는 저장소, 유스케이스 및 화면 생성 의존성들을 묶어둔 데이터 구조입니다.
 using DeckDeckDeck.App.UseCases;
 using DeckDeckDeck.App.UseCases.Ports;
 
@@ -7,13 +7,12 @@ namespace DeckDeckDeck.App.ViewModels;
 internal sealed record MainViewModelNavigatorDependencies(
     LoadHomeGridUseCase LoadHomeGridUseCase,
     LoadCategoryGridUseCase LoadCategoryGridUseCase,
-    GetCategoryByIdUseCase GetCategoryByIdUseCase,
-    GetSnippetByIdUseCase GetSnippetByIdUseCase,
+    ICategoryRepository CategoryRepository,
+    ISnippetRepository SnippetRepository,
     LoadCategoryEditorStateUseCase LoadCategoryEditorStateUseCase,
     LoadSnippetEditorStateUseCase LoadSnippetEditorStateUseCase,
-    LoadHotkeyActionsUseCase LoadHotkeyActionsUseCase,
-    GetHotkeyActionByIdUseCase GetHotkeyActionByIdUseCase,
-    LoadHotkeyActionEditorStateUseCase LoadHotkeyActionEditorStateUseCase,
+    IHotkeyActionRepository HotkeyActionRepository,
+    ISettingsRepository SettingsRepository,
     SaveCategoryUseCase SaveCategoryUseCase,
     DeleteCategoryUseCase DeleteCategoryUseCase,
     TransferCategoryUseCase TransferCategoryUseCase,
@@ -25,7 +24,6 @@ internal sealed record MainViewModelNavigatorDependencies(
     SaveHotkeyActionUseCase SaveHotkeyActionUseCase,
     SetHotkeyActionEnabledUseCase SetHotkeyActionEnabledUseCase,
     DeleteHotkeyActionUseCase DeleteHotkeyActionUseCase,
-    ILoadSettingsUseCase LoadSettingsUseCase,
     ISaveAppPreferencesUseCase SaveAppPreferencesUseCase,
     ICreateManualBackupUseCase CreateManualBackupUseCase,
     IRestoreBackupUseCase RestoreBackupUseCase,
@@ -38,7 +36,7 @@ internal sealed record MainViewModelNavigatorDependencies(
     IStoredImagePathResolver? StoredImagePathResolver,
     ISpotifyConnectionUseCase SpotifyConnectionUseCase,
     IClipboardTextWriter ClipboardTextWriter,
-    ISlotTimerCoordinator? SlotTimerCoordinator = null,
+    SlotTimerCoordinator? SlotTimerCoordinator = null,
     IAndroidRemoteInstallGateway? AndroidRemoteInstallGateway = null,
     IWebPageMetadataGateway? WebPageMetadataGateway = null,
     IClipboardImageReader? ClipboardImageReader = null,

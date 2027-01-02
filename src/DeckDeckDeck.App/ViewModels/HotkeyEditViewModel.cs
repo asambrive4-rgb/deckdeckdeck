@@ -39,8 +39,10 @@ public sealed class HotkeyEditViewModel : ObservableObject
     private bool _isEnabled = true;
     private bool _isSaving;
     private bool _isTestExecuting;
+    private readonly AsyncRelayCommand _saveCommand;
     private readonly AsyncRelayCommand _testExecuteCommand;
     private readonly Func<ExecutableAction, Task>? _testExecuteAction;
+    private readonly bool _runOffUiThread;
     private IReadOnlyList<SnippetMediaCommandOption> _mediaCommandOptions = SnippetMediaCommandOption.SystemCommands;
 
     public HotkeyEditViewModel(
@@ -81,8 +83,13 @@ public sealed class HotkeyEditViewModel : ObservableObject
         _gesture = action?.Gesture;
         _isEnabled = action?.IsEnabled ?? true;
         _mediaCommandOptions = SnippetMediaCommandOption.ForProvider(_draft.MediaProvider);
+        _runOffUiThread = string.Equals(
+            SynchronizationContext.Current?.GetType().Name,
+            "DispatcherSynchronizationContext",
+            StringComparison.Ordinal);
 
-        SaveCommand = new RelayCommand(Save, () => !IsSaving);
+        _saveCommand = new AsyncRelayCommand(SaveAsync, () => !IsSaving);
+        SaveCommand = _saveCommand;
         CancelCommand = new RelayCommand(Cancel);
         DeleteCommand = new RelayCommand(Delete);
         _testExecuteCommand = new AsyncRelayCommand(TestExecuteAsync, () => CanTestExecute);
@@ -584,9 +591,11 @@ public sealed class HotkeyEditViewModel : ObservableObject
         get => _isSaving;
         private set
         {
-            if (SetProperty(ref _isSaving, value) && SaveCommand is RelayCommand relayCommand)
+            if (SetProperty(ref _isSaving, value))
             {
-                relayCommand.NotifyCanExecuteChanged();
+                _saveCommand.NotifyCanExecuteChanged();
+                OnPropertyChanged(nameof(CanTestExecute));
+                _testExecuteCommand.NotifyCanExecuteChanged();
             }
         }
     }
@@ -646,13 +655,8 @@ public sealed class HotkeyEditViewModel : ObservableObject
 
     public void DropImageFiles(IReadOnlyList<string> sourcePaths)
     {
-        if (sourcePaths.Count != 1)
-        {
-            ErrorMessage = "이미지는 하나만 드롭해 주세요.";
-            return;
-        }
-
-        ReplaceImageFromPath(sourcePaths[0]);
+        if (SlotEditCommon.TryDropSingleImage(sourcePaths, ReplaceImageFromPath, out var error)) return;
+        ErrorMessage = error ?? string.Empty;
     }
 
     private void BeginHotkeyCapture()
@@ -669,7 +673,7 @@ public sealed class HotkeyEditViewModel : ObservableObject
         OnPropertyChanged(nameof(HotkeyDisplayText));
     }
 
-    private void Save()
+    private async Task SaveAsync()
     {
         if (IsSaving)
         {
@@ -680,9 +684,10 @@ public sealed class HotkeyEditViewModel : ObservableObject
         IsSaving = true;
         try
         {
-            var autoIcon = _draft.PrepareAutoIconForSave();
+            var result = await (_runOffUiThread
+                ? Task.Run(ExecuteSaveWork)
+                : Task.FromResult(ExecuteSaveWork()));
             NotifyImageChanged();
-            var result = _saveHotkeyActionUseCase.Execute(BuildSaveRequest(autoIcon));
             if (!result.Succeeded)
             {
                 ErrorMessage = result.ErrorMessage ?? string.Empty;
@@ -705,6 +710,12 @@ public sealed class HotkeyEditViewModel : ObservableObject
         {
             IsSaving = false;
         }
+    }
+
+    private SaveHotkeyActionResult ExecuteSaveWork()
+    {
+        var autoIcon = _draft.PrepareAutoIconForSave();
+        return _saveHotkeyActionUseCase.Execute(BuildSaveRequest(autoIcon));
     }
 
     private SaveHotkeyActionRequest BuildSaveRequest(AutoIconCacheEntry? autoIcon)
@@ -780,19 +791,8 @@ public sealed class HotkeyEditViewModel : ObservableObject
 
     private void ChooseImage()
     {
-        if (!_draft.CanStoreImages)
-        {
-            ErrorMessage = "이미지 저장소가 준비되지 않았습니다.";
-            return;
-        }
-
-        var selectedPath = _dialogService.SelectImageFile();
-        if (selectedPath is null)
-        {
-            return;
-        }
-
-        ReplaceImageFromPath(selectedPath);
+        if (SlotEditCommon.TryChooseImage(_draft.CanStoreImages, _dialogService, ReplaceImageFromPath, out var error)) return;
+        if (error is not null) ErrorMessage = error;
     }
 
     private void ReplaceImageFromPath(string sourcePath)

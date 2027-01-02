@@ -14,6 +14,7 @@ namespace DeckDeckDeck.App.Infrastructure.Platform;
 public sealed class TextInputFocusDetector : ITextInputFocusDetector
 {
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMilliseconds(300);
+    private static readonly TimeSpan StaleCacheMaxAge = TimeSpan.FromMilliseconds(1500);
 
     private readonly object _cacheSync = new();
     private IntPtr _cachedFocusWindow;
@@ -51,9 +52,11 @@ public sealed class TextInputFocusDetector : ITextInputFocusDetector
         bool cachedResult;
         lock (_cacheSync)
         {
-            hasFreshCache = _cachedFocusWindow == effectiveHwnd
-                && (now - _cachedTimestampMs) <= (long)CacheTtl.TotalMilliseconds;
-            cachedResult = _cachedFocusWindow == effectiveHwnd && _cachedIsTextInput;
+            var sameWindow = _cachedFocusWindow == effectiveHwnd;
+            var ageMs = now - _cachedTimestampMs;
+            hasFreshCache = sameWindow && ageMs <= (long)CacheTtl.TotalMilliseconds;
+            // 브라우저처럼 동일 핸들 안에서 포커스가 바뀌는 경우 너무 오래된(1.5초 초과) 캐시는 신뢰하지 않는다.
+            cachedResult = sameWindow && ageMs <= (long)StaleCacheMaxAge.TotalMilliseconds && _cachedIsTextInput;
         }
 
         if (!hasFreshCache)

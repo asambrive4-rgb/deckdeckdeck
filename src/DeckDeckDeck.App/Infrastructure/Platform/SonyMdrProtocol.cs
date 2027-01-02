@@ -65,6 +65,7 @@ internal static class SonyMdrProtocol
     /// </summary>
     public sealed class FrameAccumulator
     {
+        private const int MaxFrameLength = 4096;
         private readonly List<byte> _inner = [];
         private bool _inFrame;
         private bool _escaped;
@@ -95,6 +96,15 @@ internal static class SonyMdrProtocol
                     default:
                         if (!_inFrame)
                         {
+                            break;
+                        }
+
+                        if (_inner.Count >= MaxFrameLength)
+                        {
+                            // 손상된 프레임으로 버퍼가 무제한 증가하지 않도록 즉시 초기화한다.
+                            _inner.Clear();
+                            _inFrame = false;
+                            _escaped = false;
                             break;
                         }
 

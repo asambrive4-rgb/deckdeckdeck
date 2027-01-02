@@ -16,7 +16,7 @@ public sealed class CategoryViewModel : ObservableObject
     private readonly Action<Category, SlotKey, Snippet?> _editSnippet;
     private readonly Action<Category, Snippet>? _openFolder;
     private readonly Func<Snippet, Task> _pasteSnippet;
-    private readonly ISlotTimerCoordinator? _timerCoordinator;
+    private readonly SlotTimerCoordinator? _timerCoordinator;
     private readonly IAndroidRemoteInstallGateway? _androidRemoteInstallGateway;
     private string _androidConnectionSummaryText = "ADB 연결 확인 중...";
 
@@ -29,7 +29,7 @@ public sealed class CategoryViewModel : ObservableObject
         Action<Category, SlotKey, Snippet?> editSnippet,
         Func<Snippet, Task> pasteSnippet,
         Action<SlotKey, SlotKey>? reorderSnippet = null,
-        ISlotTimerCoordinator? timerCoordinator = null,
+        SlotTimerCoordinator? timerCoordinator = null,
         IAndroidRemoteInstallGateway? androidRemoteInstallGateway = null,
         Snippet? currentFolder = null,
         Action<Category, Snippet>? openFolder = null,

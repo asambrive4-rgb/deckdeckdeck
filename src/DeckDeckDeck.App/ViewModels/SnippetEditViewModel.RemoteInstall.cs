@@ -250,33 +250,11 @@ public sealed partial class SnippetEditViewModel
         }
     }
 
-    private string? ResolveInitialRemoteInstallProjectPath()
-    {
-        if (!string.IsNullOrWhiteSpace(_defaultRemoteInstallProjectPath)
-            && Directory.Exists(_defaultRemoteInstallProjectPath))
-        {
-            return _defaultRemoteInstallProjectPath;
-        }
-
-        try
-        {
-            var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (!string.IsNullOrWhiteSpace(userProfile))
-            {
-                var watchYouDoinPath = Path.Combine(userProfile, "AndroidStudioProjects", "WatchYouDoin");
-                if (Directory.Exists(watchYouDoinPath))
-                {
-                    return watchYouDoinPath;
-                }
-            }
-        }
-        catch
-        {
-            // Ignore directory discovery errors
-        }
-
-        return null;
-    }
+    private string? ResolveInitialRemoteInstallProjectPath() =>
+        !string.IsNullOrWhiteSpace(_defaultRemoteInstallProjectPath)
+        && Directory.Exists(_defaultRemoteInstallProjectPath)
+            ? _defaultRemoteInstallProjectPath
+            : null;
 
     private CancellationTokenSource ResetRemoteInstallDeviceScanCts()
     {

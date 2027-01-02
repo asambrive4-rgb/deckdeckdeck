@@ -200,7 +200,7 @@ public sealed class TerminalCommandGatewayAdapter : ITerminalCommandGateway
         return new ProcessStartInfo
         {
             FileName = "cmd.exe",
-            Arguments = $"/d {switchFlag} {QuoteArgument(scriptPath)}"
+            Arguments = $"/d {switchFlag} \"chcp 65001>nul & call {QuoteArgument(scriptPath)}\""
         };
     }
 

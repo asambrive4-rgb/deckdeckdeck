@@ -14,6 +14,7 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
     private readonly Action<Action> _dispatchEvent;
     private readonly object _syncRoot = new();
     private Dictionary<HotkeyGesture, Guid> _hotkeysByGesture = new();
+    private HashSet<uint> _registeredVirtualKeys = [];
     private HashSet<HotkeyGesture> _pressedGestures = [];
     private User32.LowLevelKeyboardProc? _keyboardHookCallback;
     private IntPtr _keyboardHookHandle;
@@ -103,6 +104,9 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
                 .Where(registration => registration.Gesture.IsComplete)
                 .GroupBy(registration => registration.Gesture)
                 .ToDictionary(group => group.Key, group => group.First().HotkeyActionId);
+            _registeredVirtualKeys = _hotkeysByGesture.Keys
+                .Select(gesture => gesture.VirtualKey)
+                .ToHashSet();
             _pressedGestures = [];
         }
     }
@@ -113,6 +117,7 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
         lock (_syncRoot)
         {
             _hotkeysByGesture.Clear();
+            _registeredVirtualKeys.Clear();
             _pressedGestures.Clear();
         }
 
@@ -216,28 +221,35 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
 
     private IntPtr KeyboardHookProc(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode < 0 || IsSuspended)
+        try
         {
-            return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+            if (nCode < 0 || IsSuspended)
+            {
+                return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+            }
+
+            var message = wParam.ToInt32();
+            var keyboardInput = Marshal.PtrToStructure<User32.KeyboardLowLevelHookStruct>(lParam);
+            if ((keyboardInput.Flags & Win32Constants.LlkHfInjected) != 0)
+            {
+                return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+            }
+
+            var virtualKey = keyboardInput.VirtualKeyCode;
+
+            if (message is Win32Constants.WmKeyup or Win32Constants.WmSyskeyup)
+            {
+                return HandleKeyUp(nCode, wParam, lParam, virtualKey);
+            }
+
+            if (message is Win32Constants.WmKeydown or Win32Constants.WmSyskeydown)
+            {
+                return HandleKeyDown(nCode, wParam, lParam, virtualKey);
+            }
         }
-
-        var message = wParam.ToInt32();
-        var keyboardInput = Marshal.PtrToStructure<User32.KeyboardLowLevelHookStruct>(lParam);
-        if ((keyboardInput.Flags & Win32Constants.LlkHfInjected) != 0)
+        catch
         {
-            return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
-        }
-
-        var virtualKey = keyboardInput.VirtualKeyCode;
-
-        if (message is Win32Constants.WmKeyup or Win32Constants.WmSyskeyup)
-        {
-            return HandleKeyUp(nCode, wParam, lParam, virtualKey);
-        }
-
-        if (message is Win32Constants.WmKeydown or Win32Constants.WmSyskeydown)
-        {
-            return HandleKeyDown(nCode, wParam, lParam, virtualKey);
+            // 저수준 훅 콜백에서 예외가 전파되면 훅 체인이 손상되거나 OS가 훅을 강제 해제하므로 반드시 다음 훅으로 넘긴다.
         }
 
         return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
@@ -259,6 +271,15 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
 
     private bool ProcessKeyDown(uint virtualKey)
     {
+        // 등록되지 않은 키는 GetAsyncKeyState 5회 호출을 생략해 OS 전체 타이핑 부하를 제거한다.
+        lock (_syncRoot)
+        {
+            if (!_registeredVirtualKeys.Contains(virtualKey))
+            {
+                return false;
+            }
+        }
+
         var gesture = new HotkeyGesture(virtualKey, GetCurrentModifiers());
         Guid hotkeyActionId;
         var shouldRaise = false;
@@ -313,15 +334,13 @@ public sealed class DirectHotkeyRegistrar : IDirectHotkeyRegistrar
         var releasedModifier = ToModifierFlag(virtualKey);
         lock (_syncRoot)
         {
-            var releasedGestures = _pressedGestures
-                .Where(gesture => gesture.VirtualKey == virtualKey)
-                .ToList();
-
-            foreach (var gesture in releasedGestures)
+            // 눌린 단축키가 없을 때(대부분의 OS 전체 KeyUp) 힙 할당 없이 즉시 반환한다.
+            if (_pressedGestures.Count == 0)
             {
-                _pressedGestures.Remove(gesture);
-                shouldBlock = true;
+                return false;
             }
+
+            shouldBlock = _pressedGestures.RemoveWhere(gesture => gesture.VirtualKey == virtualKey) > 0;
 
             // 조합키의 보조키(Ctrl/Shift/Alt/Win)가 먼저 올라온 경우 누락된 KeyUp 고착을 방지한다.
             if (releasedModifier != HotkeyModifiers.None)

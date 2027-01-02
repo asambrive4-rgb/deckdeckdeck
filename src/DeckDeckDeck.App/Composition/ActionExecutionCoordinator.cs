@@ -1,5 +1,6 @@
-// 역할: 슬롯 동작 및 다이렉트 핫키 실행을 단일 진입점에서 조율하고, 클립보드 레인과 독립 액션 레인을 분리해 중복 연타 방지·병렬 실행·오류 로깅을 통합 관리합니다.
+// 역할: 슬롯 동작 실행을 단일 진입점에서 조율하고, 클립보드 레인과 독립 액션 레인을 분리해 중복 연타 방지·병렬 실행·오류 로깅을 통합 관리합니다.
 using System.Collections.Concurrent;
+using DeckDeckDeck.App.Domain;
 using DeckDeckDeck.App.Models;
 using DeckDeckDeck.App.UseCases;
 using DeckDeckDeck.App.UseCases.Ports;
@@ -15,38 +16,24 @@ internal sealed class ActionExecutionCoordinator
 
     private readonly MainViewModelCallbacks _callbacks;
     private readonly ExecuteSnippetActionUseCase _executeSnippetActionUseCase;
-    private readonly ILoadSettingsUseCase _loadSettingsUseCase;
+    private readonly ISettingsRepository _settingsRepository;
     private readonly IAppLogger? _logger;
-    private readonly PrepareSnippetActionUseCase _prepareSnippetActionUseCase;
     private readonly Action<string> _showStatus;
-    private readonly ResolveExecutableHotkeyActionUseCase? _resolveExecutableHotkeyActionUseCase;
     private readonly ConcurrentDictionary<Guid, byte> _runningActionIds = new();
     private int _isClipboardLaneExecuting;
 
     public ActionExecutionCoordinator(
-        ILoadSettingsUseCase loadSettingsUseCase,
-        PrepareSnippetActionUseCase prepareSnippetActionUseCase,
+        ISettingsRepository settingsRepository,
         ExecuteSnippetActionUseCase executeSnippetActionUseCase,
         MainViewModelCallbacks callbacks,
         Action<string> showStatus,
-        IAppLogger? logger,
-        ResolveExecutableHotkeyActionUseCase? resolveExecutableHotkeyActionUseCase = null)
+        IAppLogger? logger)
     {
-        _loadSettingsUseCase = loadSettingsUseCase;
-        _prepareSnippetActionUseCase = prepareSnippetActionUseCase;
+        _settingsRepository = settingsRepository;
         _executeSnippetActionUseCase = executeSnippetActionUseCase;
         _callbacks = callbacks;
         _showStatus = showStatus;
         _logger = logger;
-        _resolveExecutableHotkeyActionUseCase = resolveExecutableHotkeyActionUseCase;
-    }
-
-    public async Task ExecuteDirectHotkeyAsync(Guid hotkeyActionId)
-    {
-        var action = _resolveExecutableHotkeyActionUseCase?.Execute(hotkeyActionId);
-        if (action is null) return;
-
-        await ExecuteAsync(action);
     }
 
     public async Task ExecuteAsync(ExecutableAction action)
@@ -91,10 +78,12 @@ internal sealed class ActionExecutionCoordinator
         try
         {
             FinishPasteSelection();
-            var settings = _loadSettingsUseCase.Execute();
-            var preparation = _prepareSnippetActionUseCase.Execute(
-                new PrepareSnippetActionRequest(action, settings));
-            if (preparation.ShouldHideBeforeExecute)
+            var settings = _settingsRepository.Load();
+            var shouldHideBeforeExecute = ExecutableActionTypeCatalog.ShouldHideBeforeExecute(
+                action.ActionType,
+                action.FileActionMode,
+                settings.AutoHideAfterPaste);
+            if (shouldHideBeforeExecute)
             {
                 _callbacks.HideWindowAfterPaste();
             }

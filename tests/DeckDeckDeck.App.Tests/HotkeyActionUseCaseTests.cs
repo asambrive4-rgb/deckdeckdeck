@@ -213,7 +213,7 @@ public sealed class HotkeyActionUseCaseTests
         HotkeyAction? savedAction = null;
         var viewModel = new HotkeyEditViewModel(
             action: null,
-            new LoadHotkeyActionEditorStateUseCase(services.SettingsRepository).Execute(),
+            new HotkeyActionEditorState(SpotifyConnectionState.FromSettings(services.SettingsRepository.Load())),
             new SaveHotkeyActionUseCase(services.HotkeyActionRepository),
             new DeleteHotkeyActionUseCase(services.HotkeyActionRepository, services.ImageFileRepository),
             new DialogAdapter(),

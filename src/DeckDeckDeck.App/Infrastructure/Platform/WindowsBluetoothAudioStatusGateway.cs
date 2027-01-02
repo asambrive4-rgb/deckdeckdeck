@@ -106,7 +106,7 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
             return;
         }
 
-        // 0 미만으로 내려가지 않도록 안전하게 감소 후 상단바를 즉시 갱신한다.
+        // 0 미만으로 내려가지 않도록 안전하게 감소 후 실패 캐시 초기화 및 상단바를 즉시 갱신한다.
         int current;
         do
         {
@@ -118,7 +118,11 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
         }
         while (Interlocked.CompareExchange(ref _activeControlCount, current - 1, current) != current);
 
-        StatusInvalidated?.Invoke(this, EventArgs.Empty);
+        if (Volatile.Read(ref _activeControlCount) == 0)
+        {
+            _sonyBatteryReader?.InvalidateFailureCache();
+            StatusInvalidated?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     public Task<BluetoothAudioStatusSnapshot> GetCurrentAsync(
@@ -193,8 +197,10 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
         _deviceCatalog.WatchMatchedDevices(resolution.MatchedDevices);
         var batteryPercent = resolution.CachedBatteryPercent;
         var source = batteryPercent is null ? "none" : "windows-property";
+        var controlInProgress = Volatile.Read(ref _activeControlCount) > 0;
 
-        if (batteryPercent is null && resolution.GattTarget is { } gattTarget)
+        // 연결/해제 제어 진행 중에는 능동 GATT/RFCOMM 조회를 모두 건너뛰어 재연결 무선 경합을 방지한다.
+        if (batteryPercent is null && !controlInProgress && resolution.GattTarget is { } gattTarget)
         {
             try
             {
@@ -215,14 +221,13 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
                 _logger?.Log("bluetooth device: standard GATT battery query failed", ex);
             }
         }
-        else
+        else if (batteryPercent is not null || resolution.GattTarget is null)
         {
             _gattBatteryReader.StopMonitoring();
         }
 
-        // 연결/해제 제어 진행 중에는 능동 RFCOMM 소켓 조회를 건너뛰어 재연결 충돌을 방지한다.
         if (batteryPercent is null
-            && Volatile.Read(ref _activeControlCount) == 0
+            && !controlInProgress
             && await TryReadSonyBatteryAsync(resolution, cancellationToken) is { } sonyBattery)
         {
             batteryPercent = sonyBattery;
@@ -327,6 +332,12 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
 
     private void OnStatusInvalidated(object? sender, EventArgs e)
     {
+        // 제어 진행 중에는 PnP/CoreAudio 중간 폭주 이벤트를 억제하고 완료 시점에 1회 일괄 갱신한다.
+        if (Volatile.Read(ref _activeControlCount) > 0)
+        {
+            return;
+        }
+
         StatusInvalidated?.Invoke(this, EventArgs.Empty);
     }
 
@@ -334,6 +345,7 @@ public sealed class WindowsBluetoothAudioStatusGateway : IBluetoothAudioStatusGa
     {
         if (e.Mode == PowerModes.Resume)
         {
+            _sonyBatteryReader?.InvalidateFailureCache();
             StatusInvalidated?.Invoke(this, EventArgs.Empty);
         }
     }

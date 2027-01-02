@@ -427,7 +427,11 @@ internal sealed class RemoteInstallProjectPickerWindow : Window
             Activate();
             _ = RefreshConnectedDevicesAsync();
         };
-        Closed += (_, _) => _adbScanCts.Cancel();
+        Closed += (_, _) =>
+        {
+            _adbScanCts.Cancel();
+            _adbScanCts.Dispose();
+        };
         PreviewKeyDown += HandlePreviewKeyDown;
     }
 

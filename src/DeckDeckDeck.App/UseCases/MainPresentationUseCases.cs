@@ -1,38 +1,8 @@
-// 역할: 메인 화면 표시 시 필요한 카테고리 슬롯 배치와 창 위치, 환경설정을 한 번에 불러와 화면에 제공합니다.
-using DeckDeckDeck.App.Domain;
+// 역할: 메인 화면 표시 시 필요한 카테고리 슬롯 배치와 창 위치를 한 번에 불러와 화면에 제공합니다.
 using DeckDeckDeck.App.Models;
 using DeckDeckDeck.App.UseCases.Ports;
 
 namespace DeckDeckDeck.App.UseCases;
-
-public sealed class PrepareSnippetActionUseCase
-{
-    public PrepareSnippetActionResult Execute(PrepareSnippetActionRequest request)
-    {
-        var shouldHideBeforeExecute = ExecutableActionTypeCatalog.ShouldHideBeforeExecute(
-            request.Action.ActionType,
-            request.Action.FileActionMode,
-            request.Settings.AutoHideAfterPaste);
-
-        return new PrepareSnippetActionResult(shouldHideBeforeExecute);
-    }
-}
-
-/// <summary>
-/// Decides paste-palette Z-order policy from settings. Window visibility/minimized
-/// handling stays in the window adapter.
-/// </summary>
-public sealed class PreparePastePalettePresentationUseCase
-{
-    public PreparePastePalettePresentationResult Execute(PreparePastePalettePresentationRequest request)
-    {
-        var zOrderMode = request.Settings.BringWindowToFrontOnHotkey
-            ? PastePaletteZOrderMode.BringToFrontTemporarily
-            : PastePaletteZOrderMode.SendToBottom;
-
-        return new PreparePastePalettePresentationResult(zOrderMode);
-    }
-}
 
 public sealed class SaveWindowPlacementUseCase
 {
@@ -60,21 +30,6 @@ public sealed class SaveWindowPlacementUseCase
         {
             _logger?.Log("Window placement save failed.", ex);
         }
-    }
-}
-
-public sealed class LoadSettingsUseCase : ILoadSettingsUseCase
-{
-    private readonly ISettingsRepository _settingsRepository;
-
-    public LoadSettingsUseCase(ISettingsRepository settingsRepository)
-    {
-        _settingsRepository = settingsRepository;
-    }
-
-    public AppSettings Execute()
-    {
-        return _settingsRepository.Load();
     }
 }
 
@@ -129,28 +84,6 @@ public sealed class LoadCategoryGridUseCase
             folderChildCounts);
     }
 }
-
-public sealed record PrepareSnippetActionRequest(
-    ExecutableAction Action,
-    AppSettings Settings)
-{
-    public PrepareSnippetActionRequest(Snippet snippet, AppSettings settings)
-        : this(ExecutableAction.FromSnippet(snippet), settings)
-    {
-    }
-}
-
-public sealed record PrepareSnippetActionResult(bool ShouldHideBeforeExecute);
-
-public sealed record PreparePastePalettePresentationRequest(AppSettings Settings);
-
-public enum PastePaletteZOrderMode
-{
-    BringToFrontTemporarily,
-    SendToBottom
-}
-
-public sealed record PreparePastePalettePresentationResult(PastePaletteZOrderMode ZOrderMode);
 
 public sealed record SaveWindowPlacementRequest(
     double Left,

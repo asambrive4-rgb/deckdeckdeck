@@ -1,5 +1,4 @@
-// 역할: 카테고리 추가·수정·이동·삭제 팝업 화면의 입력 데이터와 상태 변경 동작을 관리하는 화면 모델입니다.
-using System.Windows.Input;
+// 역할: 카테고리 추가·수정·이동·삭제 팝업 화면의 입력 데이터와 상태 변경 동작을 CommunityToolkit.Mvvm 기반으로 관리하는 화면 모델입니다.
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DeckDeckDeck.App.Models;
@@ -8,7 +7,7 @@ using DeckDeckDeck.App.UseCases.Ports;
 
 namespace DeckDeckDeck.App.ViewModels;
 
-public sealed class CategoryEditViewModel : ObservableObject
+public sealed partial class CategoryEditViewModel : ObservableObject
 {
     private readonly Action _afterDelete;
     private readonly Action<Category> _afterSave;
@@ -22,11 +21,21 @@ public sealed class CategoryEditViewModel : ObservableObject
     private readonly SaveCategoryUseCase _saveCategoryUseCase;
     private readonly Action<string> _showStatus;
     private readonly TransferCategoryUseCase _transferCategoryUseCase;
-    private string _description = string.Empty;
-    private string _errorMessage = string.Empty;
-    private bool _isSlotEnabled;
-    private string _name = string.Empty;
+
+    [ObservableProperty]
     private CategoryTransferTargetSlot? _selectedTransferTarget;
+
+    [ObservableProperty]
+    private string _name = string.Empty;
+
+    [ObservableProperty]
+    private string _description = string.Empty;
+
+    [ObservableProperty]
+    private bool _isSlotEnabled;
+
+    [ObservableProperty]
+    private string _errorMessage = string.Empty;
 
     public CategoryEditViewModel(
         SlotKey slotKey,
@@ -69,14 +78,6 @@ public sealed class CategoryEditViewModel : ObservableObject
         _selectedTransferTarget = TransferTargetSlots.FirstOrDefault();
         _originalIsSlotEnabled = editorState.IsSlotEnabled;
         _isSlotEnabled = _originalIsSlotEnabled;
-
-        SaveCommand = new RelayCommand(Save);
-        CancelCommand = new RelayCommand(Cancel);
-        DeleteCommand = new RelayCommand(Delete);
-        CopyCategoryCommand = new RelayCommand(() => TransferCategory(CategoryTransferOperation.Copy));
-        MoveCategoryCommand = new RelayCommand(() => TransferCategory(CategoryTransferOperation.Move));
-        ChooseImageCommand = new RelayCommand(ChooseImage);
-        RemoveImageCommand = new RelayCommand(RemoveImage);
     }
 
     public string Title => IsExisting ? "카테고리 편집" : "새 카테고리";
@@ -86,47 +87,8 @@ public sealed class CategoryEditViewModel : ObservableObject
     public bool CanDelete => IsExisting;
     public bool CanTransfer => IsExisting;
     public IReadOnlyList<CategoryTransferTargetSlot> TransferTargetSlots { get; }
-
-    public CategoryTransferTargetSlot? SelectedTransferTarget
-    {
-        get => _selectedTransferTarget;
-        set => SetProperty(ref _selectedTransferTarget, value);
-    }
-
-    public string Name
-    {
-        get => _name;
-        set => SetProperty(ref _name, value);
-    }
-
-    public string Description
-    {
-        get => _description;
-        set => SetProperty(ref _description, value);
-    }
-
-    public bool IsSlotEnabled
-    {
-        get => _isSlotEnabled;
-        set => SetProperty(ref _isSlotEnabled, value);
-    }
-
-    public string ErrorMessage
-    {
-        get => _errorMessage;
-        private set => SetProperty(ref _errorMessage, value);
-    }
-
     public string? ThumbnailPath => _draft.PreviewThumbnailPath;
     public bool HasImage => _draft.HasImage;
-
-    public ICommand SaveCommand { get; }
-    public ICommand CancelCommand { get; }
-    public ICommand DeleteCommand { get; }
-    public ICommand CopyCategoryCommand { get; }
-    public ICommand MoveCategoryCommand { get; }
-    public ICommand ChooseImageCommand { get; }
-    public ICommand RemoveImageCommand { get; }
 
     public void DropImageFiles(IReadOnlyList<string> sourcePaths)
     {
@@ -135,6 +97,7 @@ public sealed class CategoryEditViewModel : ObservableObject
         ErrorMessage = error ?? string.Empty;
     }
 
+    [RelayCommand]
     private void Save()
     {
         var result = _saveCategoryUseCase.Execute(BuildSaveRequest());
@@ -172,12 +135,14 @@ public sealed class CategoryEditViewModel : ObservableObject
             IsSlotEnabled,
             _originalIsSlotEnabled);
 
+    [RelayCommand]
     private void Cancel()
     {
         _draft.DeleteCurrentUnsavedImage();
         _cancel();
     }
 
+    [RelayCommand]
     private void Delete()
     {
         if (!_categoryId.HasValue) return;
@@ -188,6 +153,12 @@ public sealed class CategoryEditViewModel : ObservableObject
         _showStatus("카테고리를 삭제했습니다.");
         _afterDelete();
     }
+
+    [RelayCommand]
+    private void CopyCategory() => TransferCategory(CategoryTransferOperation.Copy);
+
+    [RelayCommand]
+    private void MoveCategory() => TransferCategory(CategoryTransferOperation.Move);
 
     private void TransferCategory(CategoryTransferOperation operation)
     {
@@ -239,6 +210,7 @@ public sealed class CategoryEditViewModel : ObservableObject
             BuildSaveRequest(),
             overwriteConfirmed));
 
+    [RelayCommand]
     private void ChooseImage()
     {
         if (SlotEditCommon.TryChooseImage(_draft.CanStoreImages, _dialogService, ReplaceImageFromPath, out var error)) return;
@@ -260,6 +232,7 @@ public sealed class CategoryEditViewModel : ObservableObject
         }
     }
 
+    [RelayCommand]
     private void RemoveImage()
     {
         _draft.RemoveImage();

@@ -1,12 +1,11 @@
-// 역할: 실행 파일이나 폴더의 기본 아이콘을 추출하여 화면에 표시할 수 있는 이미지로 변환합니다.
-using System.IO;
+// 역할: System.Drawing 없이 앱 리소스 아이콘을 WPF 이미지와 Win32 트레이 HICON 핸들로 제공합니다.
 using System.Collections;
+using System.IO;
 using System.Resources;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using DrawingIcon = System.Drawing.Icon;
-using DrawingSystemIcons = System.Drawing.SystemIcons;
+using DeckDeckDeck.App.Native;
 
 namespace DeckDeckDeck.App.Infrastructure.Platform;
 
@@ -15,6 +14,10 @@ public sealed class AppIconProvider
     private const string IconResourceName = "assets/brand/deckduck/app-icon.ico";
     private const string IconResourceUri =
         "pack://application:,,,/DeckDeckDeck.App;component/assets/brand/deckduck/app-icon.ico";
+    private const int SmCxSmIcon = 49;
+    private const int SmCySmIcon = 50;
+    private const uint IconVersion = 0x00030000;
+    private const int IdiApplication = 32512;
 
     private readonly object _syncRoot = new();
     private byte[]? _iconBytes;
@@ -57,27 +60,83 @@ public sealed class AppIconProvider
         }
     }
 
-    public DrawingIcon CreateTrayIcon()
+    public IntPtr CreateTrayIconHandle(out bool ownsHandle)
     {
+        ownsHandle = false;
+        byte[]? iconBytes;
         lock (_syncRoot)
         {
-            var iconBytes = GetIconBytesLocked();
-            if (iconBytes is not null)
+            iconBytes = GetIconBytesLocked();
+        }
+
+        if (iconBytes is { Length: > 6 })
+        {
+            try
             {
-                try
+                var cx = Math.Max(16, User32.GetSystemMetrics(SmCxSmIcon));
+                var cy = Math.Max(16, User32.GetSystemMetrics(SmCySmIcon));
+                var handle = CreateBestIconHandleFromIco(iconBytes, cx, cy);
+                if (handle != IntPtr.Zero)
                 {
-                    using var stream = new MemoryStream(iconBytes);
-                    using var icon = new DrawingIcon(stream);
-                    return (DrawingIcon)icon.Clone();
+                    ownsHandle = true;
+                    return handle;
                 }
-                catch
-                {
-                    // Fall back to the executable or system icon below.
-                }
+            }
+            catch
+            {
+                // 기본 시스템 아이콘으로 폴백한다.
             }
         }
 
-        return CreateFallbackIcon();
+        return User32.LoadIcon(IntPtr.Zero, new IntPtr(IdiApplication));
+    }
+
+    private static IntPtr CreateBestIconHandleFromIco(byte[] icoBytes, int desiredWidth, int desiredHeight)
+    {
+        var count = BitConverter.ToUInt16(icoBytes, 4);
+        if (count == 0 || icoBytes.Length < 6 + (count * 16))
+        {
+            return IntPtr.Zero;
+        }
+
+        var bestIndex = -1;
+        var bestScore = int.MaxValue;
+        for (var i = 0; i < count; i++)
+        {
+            var entryOffset = 6 + (i * 16);
+            var width = icoBytes[entryOffset] == 0 ? 256 : icoBytes[entryOffset];
+            var height = icoBytes[entryOffset + 1] == 0 ? 256 : icoBytes[entryOffset + 1];
+            var score = Math.Abs(width - desiredWidth) + Math.Abs(height - desiredHeight);
+            if (score < bestScore)
+            {
+                bestScore = score;
+                bestIndex = i;
+            }
+        }
+
+        if (bestIndex < 0)
+        {
+            return IntPtr.Zero;
+        }
+
+        var selectedOffset = 6 + (bestIndex * 16);
+        var bytesInRes = BitConverter.ToUInt32(icoBytes, selectedOffset + 8);
+        var imageOffset = BitConverter.ToUInt32(icoBytes, selectedOffset + 12);
+        if (imageOffset + bytesInRes > icoBytes.Length)
+        {
+            return IntPtr.Zero;
+        }
+
+        var iconData = new byte[bytesInRes];
+        Buffer.BlockCopy(icoBytes, (int)imageOffset, iconData, 0, (int)bytesInRes);
+        return User32.CreateIconFromResourceEx(
+            iconData,
+            bytesInRes,
+            fIcon: true,
+            IconVersion,
+            desiredWidth,
+            desiredHeight,
+            flags: 0);
     }
 
     private byte[]? GetIconBytesLocked()
@@ -146,20 +205,5 @@ public sealed class AppIconProvider
         {
             return null;
         }
-    }
-
-    private static DrawingIcon CreateFallbackIcon()
-    {
-        var processPath = Environment.ProcessPath;
-        if (!string.IsNullOrWhiteSpace(processPath) && File.Exists(processPath))
-        {
-            var icon = DrawingIcon.ExtractAssociatedIcon(processPath);
-            if (icon is not null)
-            {
-                return icon;
-            }
-        }
-
-        return (DrawingIcon)DrawingSystemIcons.Application.Clone();
     }
 }

@@ -1,4 +1,4 @@
-// 역할: 윈도우 기본·활성 오디오 출력 장치 조회, 실시간 상태 감시 및 CoreAudio 커널 스트리밍(KSPROPSETID_BtAudio) 기반 블루투스 오디오 연결/해제 제어를 제공합니다.
+// 역할: 윈도우 기본·활성 오디오 출력 장치 조회, 기본 출력 전환(IPolicyConfig::SetDefaultEndpoint), 실시간 상태 감시 및 CoreAudio 커널 스트리밍(KSPROPSETID_BtAudio) 기반 블루투스 오디오 연결/해제 제어를 제공합니다.
 using System.Runtime.InteropServices;
 using DeckDeckDeck.App.Domain;
 using DeckDeckDeck.App.UseCases.Ports;
@@ -22,6 +22,15 @@ internal sealed record WindowsAudioEndpoint(
     string MmDeviceId,
     string PnpInstanceId,
     bool IsActive = true);
+
+internal readonly record struct BluetoothAudioEndpointProbe(
+    bool HasAnyEndpoint,
+    bool HasActiveEndpoint,
+    bool HasAnyStereoEndpoint,
+    bool HasActiveStereoEndpoint,
+    string? ActiveStereoMmDeviceId,
+    string? ActiveFallbackMmDeviceId,
+    bool IsDefaultRenderEndpoint);
 
 internal sealed record BluetoothKsControlAttemptResult(
     bool MatchedAnyEndpoint,
@@ -71,6 +80,8 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
 
     public event EventHandler? DefaultEndpointChanged;
 
+    internal static event EventHandler? GlobalEndpointStateChanged;
+
     public void StartMonitoring()
     {
         lock (_sync)
@@ -98,12 +109,13 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
 
     public WindowsAudioEndpoint? GetDefaultRenderEndpoint()
     {
-        IMMDeviceEnumerator? temporaryEnumerator = null;
+        // STA에서 생성된 _enumerator를 MTA 스레드에서 공유하지 않고 호출 스레드별 로컬 COM 인스턴스를 사용한다.
+        IMMDeviceEnumerator? enumerator = null;
         IMMDevice? device = null;
 
         try
         {
-            var enumerator = GetOrCreateEnumerator(out temporaryEnumerator);
+            enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
             var hr = enumerator.GetDefaultAudioEndpoint(EDataFlow.Render, ERole.Multimedia, out device);
             if (hr != 0 || device is null)
             {
@@ -117,27 +129,12 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
         finally
         {
             ReleaseCom(device);
-            ReleaseCom(temporaryEnumerator);
+            ReleaseCom(enumerator);
         }
     }
 
-    public IReadOnlyList<WindowsAudioEndpoint> GetActiveRenderEndpoints()
-    {
-        IMMDeviceEnumerator? temporaryEnumerator = null;
-        try
-        {
-            var enumerator = GetOrCreateEnumerator(out temporaryEnumerator);
-            return EnumerateEndpointsCore(enumerator, EDataFlow.Render, DeviceStateActive);
-        }
-        catch
-        {
-            return [];
-        }
-        finally
-        {
-            ReleaseCom(temporaryEnumerator);
-        }
-    }
+    public IReadOnlyList<WindowsAudioEndpoint> GetActiveRenderEndpoints() =>
+        QueryActiveRenderEndpoints();
 
     internal static IReadOnlyList<WindowsAudioEndpoint> QueryActiveRenderEndpoints()
     {
@@ -157,7 +154,61 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
         }
     }
 
+    internal static IReadOnlyList<(WindowsAudioEndpoint Endpoint, Guid? ContainerId)> QueryRenderEndpointsSnapshot()
+    {
+        var results = new List<(WindowsAudioEndpoint Endpoint, Guid? ContainerId)>();
+        IMMDeviceEnumerator? enumerator = null;
+        IMMDeviceCollection? collection = null;
+        try
+        {
+            enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+            if (enumerator.EnumAudioEndpoints(EDataFlow.Render, DeviceStateActiveOrUnplugged, out collection) != 0
+                || collection is null
+                || collection.GetCount(out var count) != 0)
+            {
+                return results;
+            }
+
+            for (uint i = 0; i < count; i++)
+            {
+                IMMDevice? device = null;
+                try
+                {
+                    if (collection.Item(i, out device) == 0
+                        && device is not null
+                        && TryReadEndpointInfo(device, out var endpoint, out var containerId))
+                    {
+                        results.Add((endpoint, containerId));
+                    }
+                }
+                finally
+                {
+                    ReleaseCom(device);
+                }
+            }
+        }
+        catch
+        {
+            return results;
+        }
+        finally
+        {
+            ReleaseCom(collection);
+            ReleaseCom(enumerator);
+        }
+
+        return results;
+    }
+
     internal static (bool HasAnyEndpoint, bool HasActiveEndpoint) ProbeBluetoothAudioEndpointState(
+        ulong bluetoothAddress,
+        IReadOnlySet<Guid>? targetContainerIds = null)
+    {
+        var detailed = ProbeBluetoothAudioEndpointStateDetailed(bluetoothAddress, targetContainerIds);
+        return (detailed.HasAnyEndpoint, detailed.HasActiveEndpoint);
+    }
+
+    internal static BluetoothAudioEndpointProbe ProbeBluetoothAudioEndpointStateDetailed(
         ulong bluetoothAddress,
         IReadOnlySet<Guid>? targetContainerIds = null)
     {
@@ -173,15 +224,141 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
                 addressHex,
                 targetContainerIds);
 
-            return (matched.Count > 0, matched.Any(item => item.Endpoint.IsActive));
+            if (matched.Count == 0)
+            {
+                return default;
+            }
+
+            var hasAnyStereo = false;
+            string? activeStereoId = null;
+            string? activeFallbackId = null;
+
+            foreach (var item in matched)
+            {
+                var isHandsFree = IsHandsFreeEndpoint(item.Endpoint);
+                if (!isHandsFree)
+                {
+                    hasAnyStereo = true;
+                }
+
+                if (!item.Endpoint.IsActive)
+                {
+                    continue;
+                }
+
+                if (!isHandsFree)
+                {
+                    activeStereoId ??= item.Endpoint.MmDeviceId;
+                }
+                else
+                {
+                    activeFallbackId ??= item.Endpoint.MmDeviceId;
+                }
+            }
+
+            var hasActive = activeStereoId is not null || activeFallbackId is not null;
+            var targetMmId = activeStereoId ?? activeFallbackId;
+            var isDefault = false;
+            if (!string.IsNullOrWhiteSpace(targetMmId))
+            {
+                var multimediaDefaultId = TryGetDefaultRenderEndpointId(enumerator, ERole.Multimedia);
+                var consoleDefaultId = TryGetDefaultRenderEndpointId(enumerator, ERole.Console);
+                isDefault = string.Equals(multimediaDefaultId, targetMmId, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(consoleDefaultId, targetMmId, StringComparison.OrdinalIgnoreCase);
+            }
+
+            return new BluetoothAudioEndpointProbe(
+                HasAnyEndpoint: true,
+                HasActiveEndpoint: hasActive,
+                HasAnyStereoEndpoint: hasAnyStereo,
+                HasActiveStereoEndpoint: activeStereoId is not null,
+                ActiveStereoMmDeviceId: activeStereoId,
+                ActiveFallbackMmDeviceId: activeFallbackId,
+                IsDefaultRenderEndpoint: isDefault);
         }
         catch
         {
-            return (false, false);
+            return default;
         }
         finally
         {
             ReleaseCom(enumerator);
+        }
+    }
+
+    internal static bool TrySetDefaultRenderEndpoint(string mmDeviceId, IAppLogger? logger = null)
+    {
+        if (string.IsNullOrWhiteSpace(mmDeviceId))
+        {
+            return false;
+        }
+
+        IPolicyConfig? policyConfig = null;
+        try
+        {
+            policyConfig = (IPolicyConfig)new CPolicyConfigClient();
+            var hrConsole = policyConfig.SetDefaultEndpoint(mmDeviceId, ERole.Console);
+            var hrMultimedia = policyConfig.SetDefaultEndpoint(mmDeviceId, ERole.Multimedia);
+            if (hrConsole >= 0 && hrMultimedia >= 0)
+            {
+                logger?.Log($"Bluetooth default audio switched to [{mmDeviceId}].");
+                return true;
+            }
+
+            logger?.Log(
+                $"Bluetooth default audio switch failed for [{mmDeviceId}] (console=0x{hrConsole:X8}, multimedia=0x{hrMultimedia:X8}).");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            logger?.Log($"Bluetooth default audio switch threw an exception for [{mmDeviceId}].", ex);
+            return false;
+        }
+        finally
+        {
+            ReleaseCom(policyConfig);
+        }
+    }
+
+    internal static bool TrySwitchDefaultRenderEndpointForBluetooth(
+        ulong bluetoothAddress,
+        IReadOnlySet<Guid>? targetContainerIds = null,
+        IAppLogger? logger = null)
+    {
+        var probe = ProbeBluetoothAudioEndpointStateDetailed(bluetoothAddress, targetContainerIds);
+        var targetMmId = probe.ActiveStereoMmDeviceId ?? probe.ActiveFallbackMmDeviceId;
+        if (string.IsNullOrWhiteSpace(targetMmId))
+        {
+            return false;
+        }
+
+        if (probe.IsDefaultRenderEndpoint)
+        {
+            return true;
+        }
+
+        return TrySetDefaultRenderEndpoint(targetMmId, logger);
+    }
+
+    private static string? TryGetDefaultRenderEndpointId(IMMDeviceEnumerator enumerator, ERole role)
+    {
+        IMMDevice? device = null;
+        try
+        {
+            if (enumerator.GetDefaultAudioEndpoint(EDataFlow.Render, role, out device) != 0 || device is null)
+            {
+                return null;
+            }
+
+            return device.GetId(out var id) == 0 ? id : null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            ReleaseCom(device);
         }
     }
 
@@ -209,10 +386,10 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
                 return BluetoothKsControlAttemptResult.NoEndpoint;
             }
 
-            // 연결 시에는 A2DP(스테레오) 엔드포인트를 Hands-Free보다 우선 시도한다.
+            // 연결 시에는 A2DP(스테레오) 엔드포인트를 Hands-Free/헤드셋보다 우선 시도한다.
             var ordered = connect
                 ? candidates
-                    .OrderBy(c => IsHandsFreeEndpoint(c.Endpoint.DeviceName) ? 1 : 0)
+                    .OrderBy(c => IsHandsFreeEndpoint(c.Endpoint) ? 1 : 0)
                     .ThenByDescending(c => c.Endpoint.IsActive)
                     .ToList()
                 : candidates;
@@ -255,17 +432,6 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
         finally
         {
             ReleaseCom(enumerator);
-        }
-    }
-
-    private IMMDeviceEnumerator GetOrCreateEnumerator(out IMMDeviceEnumerator? temporaryEnumerator)
-    {
-        temporaryEnumerator = null;
-        lock (_sync)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            return _enumerator ?? (temporaryEnumerator =
-                (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject());
         }
     }
 
@@ -407,9 +573,6 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
     {
         IMMDevice? endpointDevice = null;
         IDeviceTopology? endpointTopology = null;
-        IConnector? connector = null;
-        IMMDevice? hardwareDevice = null;
-        IKsControl? ksControl = null;
 
         try
         {
@@ -426,74 +589,113 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
                 return hr != 0 ? hr : unchecked((int)0x80004005);
             }
 
-            endpointTopology = (IDeviceTopology)Marshal.GetObjectForIUnknown(topoPtr);
-            Marshal.Release(topoPtr);
-
-            hr = endpointTopology.GetConnector(0, out connector);
-            if (hr != 0 || connector is null)
+            try
             {
-                return hr != 0 ? hr : unchecked((int)0x80004005);
+                endpointTopology = (IDeviceTopology)Marshal.GetObjectForIUnknown(topoPtr);
+            }
+            finally
+            {
+                Marshal.Release(topoPtr);
             }
 
-            hr = connector.GetDeviceIdConnectedTo(out var hardwareDeviceId);
-            if (hr != 0 || string.IsNullOrWhiteSpace(hardwareDeviceId))
+            if (endpointTopology.GetConnectorCount(out var connectorCount) != 0 || connectorCount == 0)
             {
-                return hr != 0 ? hr : unchecked((int)0x80004005);
+                return unchecked((int)0x80004005);
             }
 
-            hr = enumerator.GetDevice(hardwareDeviceId, out hardwareDevice);
-            if (hr != 0 || hardwareDevice is null)
+            var lastHr = unchecked((int)0x80004005);
+            for (uint i = 0; i < connectorCount; i++)
             {
-                return hr != 0 ? hr : unchecked((int)0x80004005);
-            }
+                IConnector? connector = null;
+                IMMDevice? hardwareDevice = null;
+                IKsControl? ksControl = null;
 
-            var ksIid = IidKsControl;
-            hr = hardwareDevice.Activate(ref ksIid, ClsCtxAll, IntPtr.Zero, out var ksPtr);
-            if (hr != 0 || ksPtr == IntPtr.Zero)
-            {
-                return hr != 0 ? hr : unchecked((int)0x80004005);
-            }
-
-            ksControl = (IKsControl)Marshal.GetObjectForIUnknown(ksPtr);
-            Marshal.Release(ksPtr);
-
-            var property = new KSPROPERTY
-            {
-                Set = KsPropSetIdBtAudio,
-                Id = connect ? KsPropertyOneshotReconnect : KsPropertyOneshotDisconnect,
-                Flags = KsPropertyTypeGet
-            };
-
-            hr = ksControl.KsProperty(
-                ref property,
-                (uint)Marshal.SizeOf<KSPROPERTY>(),
-                IntPtr.Zero,
-                0,
-                out _);
-
-            if (hr < 0)
-            {
-                // 일부 드라이버 변종은 SET 플래그로만 수락한다.
-                property.Flags = KsPropertyTypeSet;
-                var setHr = ksControl.KsProperty(
-                    ref property,
-                    (uint)Marshal.SizeOf<KSPROPERTY>(),
-                    IntPtr.Zero,
-                    0,
-                    out _);
-                if (setHr >= 0)
+                try
                 {
-                    return setHr;
+                    hr = endpointTopology.GetConnector(i, out connector);
+                    if (hr != 0 || connector is null)
+                    {
+                        lastHr = hr != 0 ? hr : lastHr;
+                        continue;
+                    }
+
+                    hr = connector.GetDeviceIdConnectedTo(out var hardwareDeviceId);
+                    if (hr != 0 || string.IsNullOrWhiteSpace(hardwareDeviceId))
+                    {
+                        lastHr = hr != 0 ? hr : lastHr;
+                        continue;
+                    }
+
+                    hr = enumerator.GetDevice(hardwareDeviceId, out hardwareDevice);
+                    if (hr != 0 || hardwareDevice is null)
+                    {
+                        lastHr = hr != 0 ? hr : lastHr;
+                        continue;
+                    }
+
+                    var ksIid = IidKsControl;
+                    hr = hardwareDevice.Activate(ref ksIid, ClsCtxAll, IntPtr.Zero, out var ksPtr);
+                    if (hr != 0 || ksPtr == IntPtr.Zero)
+                    {
+                        lastHr = hr != 0 ? hr : lastHr;
+                        continue;
+                    }
+
+                    try
+                    {
+                        ksControl = (IKsControl)Marshal.GetObjectForIUnknown(ksPtr);
+                    }
+                    finally
+                    {
+                        Marshal.Release(ksPtr);
+                    }
+
+                    var property = new KSPROPERTY
+                    {
+                        Set = KsPropSetIdBtAudio,
+                        Id = connect ? KsPropertyOneshotReconnect : KsPropertyOneshotDisconnect,
+                        Flags = KsPropertyTypeGet
+                    };
+
+                    hr = ksControl.KsProperty(
+                        ref property,
+                        (uint)Marshal.SizeOf<KSPROPERTY>(),
+                        IntPtr.Zero,
+                        0,
+                        out _);
+
+                    if (hr >= 0)
+                    {
+                        return hr;
+                    }
+
+                    // 일부 드라이버 변종은 SET 플래그로만 수락한다.
+                    property.Flags = KsPropertyTypeSet;
+                    var setHr = ksControl.KsProperty(
+                        ref property,
+                        (uint)Marshal.SizeOf<KSPROPERTY>(),
+                        IntPtr.Zero,
+                        0,
+                        out _);
+                    if (setHr >= 0)
+                    {
+                        return setHr;
+                    }
+
+                    lastHr = hr;
+                }
+                finally
+                {
+                    ReleaseCom(ksControl);
+                    ReleaseCom(hardwareDevice);
+                    ReleaseCom(connector);
                 }
             }
 
-            return hr;
+            return lastHr;
         }
         finally
         {
-            ReleaseCom(ksControl);
-            ReleaseCom(hardwareDevice);
-            ReleaseCom(connector);
             ReleaseCom(endpointTopology);
             ReleaseCom(endpointDevice);
         }
@@ -547,10 +749,40 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
         }
     }
 
-    private static bool IsHandsFreeEndpoint(string name) =>
-        name.Contains("Hands-Free", StringComparison.OrdinalIgnoreCase)
-        || name.Contains("AG Audio", StringComparison.OrdinalIgnoreCase)
-        || name.Contains("HF Audio", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsHandsFreeEndpoint(WindowsAudioEndpoint endpoint)
+    {
+        var pnpId = endpoint.PnpInstanceId;
+        if (!string.IsNullOrWhiteSpace(pnpId))
+        {
+            if (pnpId.Contains(@"BTHHFENUM\", StringComparison.OrdinalIgnoreCase)
+                || pnpId.Contains("{0000111E-", StringComparison.OrdinalIgnoreCase)
+                || pnpId.Contains("{00001108-", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (pnpId.Contains("{0000110B-", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        var name = endpoint.DeviceName;
+        if (name.Contains("Headphones", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("헤드폰", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Stereo", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("스테레오", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return name.Contains("Hands-Free", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("AG Audio", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("HF Audio", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("핸즈프리", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("헤드셋", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Headset", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static string FormatCompactMac(ulong address) => $"{address:X12}";
 
@@ -598,6 +830,7 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
     private void NotifyDefaultEndpointChanged()
     {
         DefaultEndpointChanged?.Invoke(this, EventArgs.Empty);
+        GlobalEndpointStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private static bool TryReadString(
@@ -687,7 +920,7 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
 
         public int OnDefaultDeviceChanged(EDataFlow flow, ERole role, string? defaultDeviceId)
         {
-            if (flow == EDataFlow.Render && role is ERole.Console or ERole.Multimedia)
+            if (flow == EDataFlow.Render && role is ERole.Console or ERole.Multimedia or ERole.Communications)
             {
                 owner.NotifyDefaultEndpointChanged();
             }
@@ -719,6 +952,34 @@ internal sealed class WindowsCoreAudioEndpointMonitor : IWindowsCoreAudioEndpoin
         Console = 0,
         Multimedia = 1,
         Communications = 2
+    }
+
+    [ComImport]
+    [Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")]
+    private class CPolicyConfigClient
+    {
+    }
+
+    [ComImport]
+    [Guid("F8679F50-850A-41CF-9C72-430F290290C8")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPolicyConfig
+    {
+        [PreserveSig] int GetMixFormat();
+        [PreserveSig] int GetDeviceFormat();
+        [PreserveSig] int ResetDeviceFormat();
+        [PreserveSig] int SetDeviceFormat();
+        [PreserveSig] int GetProcessingPeriod();
+        [PreserveSig] int SetProcessingPeriod();
+        [PreserveSig] int GetShareMode();
+        [PreserveSig] int SetShareMode();
+        [PreserveSig] int GetPropertyValue();
+        [PreserveSig] int SetPropertyValue();
+
+        [PreserveSig]
+        int SetDefaultEndpoint(
+            [In, MarshalAs(UnmanagedType.LPWStr)] string wszDeviceId,
+            [In, MarshalAs(UnmanagedType.U4)] ERole role);
     }
 
     [ComImport]

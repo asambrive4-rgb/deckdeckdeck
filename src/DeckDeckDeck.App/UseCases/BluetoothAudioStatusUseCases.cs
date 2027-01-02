@@ -27,24 +27,7 @@ public sealed record BluetoothTopBarPresentation(
         IsConnected: false);
 }
 
-public interface IBluetoothAudioStatusUseCase : IDisposable
-{
-    event EventHandler? StatusInvalidated;
-
-    Task<BluetoothTopBarPresentation> GetPresentationAsync(
-        string? preferredDeviceName,
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<BluetoothDeviceItem>> GetPairedDevicesAsync();
-
-    string? GetPreferredDeviceName();
-
-    void SetPreferredDeviceName(string? deviceName);
-
-    void StartMonitoring();
-}
-
-public sealed class BluetoothAudioStatusUseCase : IBluetoothAudioStatusUseCase
+public sealed class BluetoothAudioStatusUseCase : IDisposable
 {
     private readonly IBluetoothAudioStatusGateway _gateway;
     private readonly ISettingsRepository _settingsRepository;
@@ -72,8 +55,8 @@ public sealed class BluetoothAudioStatusUseCase : IBluetoothAudioStatusUseCase
         return CreatePresentation(snapshot, !string.IsNullOrWhiteSpace(preferredDeviceName));
     }
 
-    public Task<IReadOnlyList<BluetoothDeviceItem>> GetPairedDevicesAsync() =>
-        _gateway.GetPairedDevicesAsync();
+    public Task<IReadOnlyList<BluetoothDeviceItem>> GetPairedDevicesAsync(CancellationToken cancellationToken = default) =>
+        _gateway.GetPairedDevicesAsync(cancellationToken);
 
     public string? GetPreferredDeviceName() =>
         _settingsRepository.Load().PreferredBluetoothDeviceName;

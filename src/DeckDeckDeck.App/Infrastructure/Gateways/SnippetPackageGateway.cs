@@ -151,7 +151,7 @@ public sealed class SnippetPackageGateway : ISnippetPackageGateway
         {
             TryDeleteFile(tempZipPath);
             _logger?.Log("Snippet package export failed.", ex);
-            return new SnippetPackageExportGatewayResult(false, $"내보내기에 실패했습니다: {ex.Message}");
+            return new SnippetPackageExportGatewayResult(false, "스니펫 패키지를 내보내지 못했습니다.");
         }
     }
 
@@ -193,15 +193,27 @@ public sealed class SnippetPackageGateway : ISnippetPackageGateway
                 return new SnippetPackageReadGatewayResult(false, ErrorMessage: "DeckDeckDeck 스니펫 패키지(snippet-package.json)가 아닙니다.");
             }
 
-            if (manifestEntry.Length > MaxManifestBytes)
-            {
-                return new SnippetPackageReadGatewayResult(false, ErrorMessage: "패키지 메타데이터 크기가 너무 큽니다.");
-            }
-
+            // ZIP 헤더에 적힌 선언 크기 대신 실제 읽은 바이트 수로 메타데이터 크기를 제한한다.
             SnippetPackageManifest? manifest;
             using (var manifestStream = manifestEntry.Open())
+            using (var boundedMemory = new MemoryStream())
             {
-                manifest = JsonSerializer.Deserialize<SnippetPackageManifest>(manifestStream, JsonOptions);
+                var buffer = new byte[4096];
+                var totalManifestBytes = 0;
+                int read;
+                while ((read = manifestStream.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    totalManifestBytes += read;
+                    if (totalManifestBytes > MaxManifestBytes)
+                    {
+                        return new SnippetPackageReadGatewayResult(false, ErrorMessage: "패키지 메타데이터 크기가 너무 큽니다.");
+                    }
+
+                    boundedMemory.Write(buffer, 0, read);
+                }
+
+                boundedMemory.Position = 0;
+                manifest = JsonSerializer.Deserialize<SnippetPackageManifest>(boundedMemory, JsonOptions);
             }
 
             if (manifest is null || manifest.FormatVersion != CurrentFormatVersion || manifest.RootSnippet is null)

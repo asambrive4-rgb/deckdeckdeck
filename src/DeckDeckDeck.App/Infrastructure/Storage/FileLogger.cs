@@ -17,6 +17,11 @@ public sealed class FileLogger : IAppLogger
             SingleReader = true,
             SingleWriter = false,
             FullMode = BoundedChannelFullMode.DropOldest
+        },
+        static _ =>
+        {
+            // DropOldest로 항목이 폐기될 때 _pendingCount를 함께 감소시켜 종료 시 2초 스핀 대기를 막는다.
+            Interlocked.Decrement(ref _pendingCount);
         });
 
     private static int _asyncBackgroundQueueEnabled;
@@ -94,11 +99,7 @@ public sealed class FileLogger : IAppLogger
             return;
         }
 
-        _ = Task.Factory.StartNew(
-            ProcessLogQueueAsync,
-            CancellationToken.None,
-            TaskCreationOptions.LongRunning,
-            TaskScheduler.Default);
+        _ = Task.Run(ProcessLogQueueAsync);
     }
 
     private static async Task ProcessLogQueueAsync()

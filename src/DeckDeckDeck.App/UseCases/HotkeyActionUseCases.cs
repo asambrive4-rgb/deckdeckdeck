@@ -5,30 +5,6 @@ using DeckDeckDeck.App.UseCases.Ports;
 
 namespace DeckDeckDeck.App.UseCases;
 
-public sealed class LoadHotkeyActionsUseCase
-{
-    private readonly IHotkeyActionRepository _hotkeyActionRepository;
-
-    public LoadHotkeyActionsUseCase(IHotkeyActionRepository hotkeyActionRepository)
-    {
-        _hotkeyActionRepository = hotkeyActionRepository;
-    }
-
-    public IReadOnlyList<HotkeyAction> Execute() => _hotkeyActionRepository.GetAll();
-}
-
-public sealed class GetHotkeyActionByIdUseCase
-{
-    private readonly IHotkeyActionRepository _hotkeyActionRepository;
-
-    public GetHotkeyActionByIdUseCase(IHotkeyActionRepository hotkeyActionRepository)
-    {
-        _hotkeyActionRepository = hotkeyActionRepository;
-    }
-
-    public HotkeyAction? Execute(Guid id) => _hotkeyActionRepository.GetById(id);
-}
-
 public sealed class LoadDirectHotkeyRegistrationsUseCase
 {
     private readonly IHotkeyActionRepository _hotkeyActionRepository;
@@ -60,19 +36,6 @@ public sealed class ResolveExecutableHotkeyActionUseCase
         var action = _hotkeyActionRepository.GetById(hotkeyActionId);
         return action?.IsEnabled == true ? ExecutableAction.FromHotkeyAction(action) : null;
     }
-}
-
-public sealed class LoadHotkeyActionEditorStateUseCase
-{
-    private readonly ISettingsRepository _settingsRepository;
-
-    public LoadHotkeyActionEditorStateUseCase(ISettingsRepository settingsRepository)
-    {
-        _settingsRepository = settingsRepository;
-    }
-
-    public HotkeyActionEditorState Execute() =>
-        new(SpotifyConnectionState.FromSettings(_settingsRepository.Load()));
 }
 
 public sealed class SaveHotkeyActionUseCase

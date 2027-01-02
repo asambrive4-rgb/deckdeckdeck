@@ -15,12 +15,12 @@ public sealed class SlotGridViewModelFactory
 
     private readonly IStoredImagePathResolver? _storedImagePathResolver;
     private readonly ISnippetImageResolver? _snippetImageResolver;
-    private readonly ISlotTimerUseCases? _timerUseCases;
+    private readonly SlotTimerUseCases? _timerUseCases;
 
     public SlotGridViewModelFactory(
         IStoredImagePathResolver? storedImagePathResolver = null,
         ISnippetImageResolver? snippetImageResolver = null,
-        ISlotTimerUseCases? timerUseCases = null)
+        SlotTimerUseCases? timerUseCases = null)
     {
         _storedImagePathResolver = storedImagePathResolver;
         _snippetImageResolver = snippetImageResolver;
@@ -103,9 +103,9 @@ public sealed class SlotGridViewModelFactory
 
         var observer = new SlotTimerObserver(vm);
         TimerObservers.AddOrUpdate(vm, observer);
-        WeakEventManager<ISlotTimerUseCases, SlotTimerStateChangedEventArgs>.AddHandler(
+        WeakEventManager<SlotTimerUseCases, SlotTimerStateChangedEventArgs>.AddHandler(
             _timerUseCases,
-            nameof(ISlotTimerUseCases.TimerStateChanged),
+            nameof(SlotTimerUseCases.TimerStateChanged),
             observer.OnTimerStateChanged);
 
         return vm;

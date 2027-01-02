@@ -17,11 +17,6 @@ public interface ISaveAppPreferencesUseCase
     SaveAppPreferencesResult Execute(SaveAppPreferencesRequest request);
 }
 
-public interface ILoadSettingsUseCase
-{
-    AppSettings Execute();
-}
-
 public interface ICreateManualBackupUseCase
 {
     CreateManualBackupResult Execute(string backupFolderPath);

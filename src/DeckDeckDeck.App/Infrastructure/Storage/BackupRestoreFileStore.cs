@@ -31,6 +31,8 @@ internal sealed class BackupRestoreFileStore
     public void ReplaceCurrentData(string extractedDirectory, string currentSnapshotDirectory)
     {
         Directory.CreateDirectory(currentSnapshotDirectory);
+        // 풀에 열린 연결이 있으면 WAL 체크포인트가 독점 락을 얻지 못하므로 먼저 풀을 비운다.
+        SqliteConnection.ClearAllPools();
         TryCheckpointWal(_fileStorageService.DatabasePath);
         SqliteConnection.ClearAllPools();
 
@@ -129,7 +131,7 @@ internal sealed class BackupRestoreFileStore
             using var connection = new SqliteConnection(connectionString);
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+            command.CommandText = "PRAGMA busy_timeout = 5000; PRAGMA wal_checkpoint(TRUNCATE);";
             command.ExecuteNonQuery();
         }
         catch

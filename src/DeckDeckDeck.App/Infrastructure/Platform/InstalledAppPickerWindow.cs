@@ -25,7 +25,9 @@ internal sealed class InstalledAppPickerWindow : Window
         string windowTitle = "설치된 앱 선택",
         string windowSubtitle = "Microsoft Store 앱이나 윈도우에 설치된 프로그램을 바로 선택하세요.",
         string searchPlaceholder = "앱 이름 또는 키워드 검색...",
-        string emptyMessage = "설치된 앱을 찾을 수 없습니다.")
+        string emptyMessage = "설치된 앱을 찾을 수 없습니다.",
+        Func<IReadOnlyList<InstalledAppEntry>>? asyncLoader = null,
+        string loadingMessage = "설치된 앱 목록을 불러오는 중...")
     {
         _emptyMessage = emptyMessage;
         Title = windowTitle;
@@ -47,14 +49,7 @@ internal sealed class InstalledAppPickerWindow : Window
             Background = ResolveBrush("Deck.Brush.Background.App", "BackgroundBrush", Color.FromRgb(0xF2, 0xEE, 0xE7)),
             BorderBrush = ResolveBrush("Deck.Brush.Line.Soft", "BorderBrush", Color.FromRgb(0x1E, 0x1B, 0x18)),
             Padding = new Thickness(22),
-            SnapsToDevicePixels = true,
-            Effect = new DropShadowEffect
-            {
-                BlurRadius = 20,
-                ShadowDepth = 4,
-                Opacity = 0.18,
-                Color = Color.FromRgb(0x1E, 0x1B, 0x18)
-            }
+            SnapsToDevicePixels = true
         };
 
         var mainGrid = new Grid();
@@ -367,13 +362,13 @@ internal sealed class InstalledAppPickerWindow : Window
             }
 
             _isLoading = true;
-            _statusTextBlock.Text = "설치된 앱 목록을 불러오는 중...";
+            _statusTextBlock.Text = loadingMessage;
             _statusTextBlock.Visibility = Visibility.Visible;
 
             IReadOnlyList<InstalledAppEntry> loaded;
             try
             {
-                loaded = await Task.Run(() => WindowsInstalledAppCatalog.GetInstalledApps());
+                loaded = await Task.Run(() => asyncLoader?.Invoke() ?? WindowsInstalledAppCatalog.GetInstalledApps());
             }
             catch
             {

@@ -21,6 +21,36 @@ internal sealed class StartupTimingLog
         Add(name, duration: null);
     }
 
+    public void Flush(IAppLogger? logger)
+    {
+        if (logger is null)
+        {
+            return;
+        }
+
+        StartupTimingEntry[] entries;
+        long totalMilliseconds;
+        lock (_syncRoot)
+        {
+            if (_flushed)
+            {
+                return;
+            }
+
+            _flushed = true;
+            totalMilliseconds = _total.ElapsedMilliseconds;
+            entries = _entries.ToArray();
+        }
+
+        var details = string.Join(
+            "; ",
+            entries.Select(entry => entry.DurationMilliseconds is null
+                ? $"{entry.Name}@{entry.ElapsedMilliseconds}ms"
+                : $"{entry.Name}={entry.DurationMilliseconds}ms@{entry.ElapsedMilliseconds}ms"));
+
+        logger.Log($"Startup timing total={totalMilliseconds}ms: {details}");
+    }
+
     public void FlushAsync(IAppLogger? logger)
     {
         if (logger is null)

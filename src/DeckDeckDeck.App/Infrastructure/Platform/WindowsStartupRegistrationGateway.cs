@@ -16,7 +16,7 @@ public sealed class WindowsStartupRegistrationGateway : IStartupRegistrationGate
     private const string AppName = "DeckDeckDeck";
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string StartupTaskName = "DeckDeckDeck Startup";
-    private const int SchtasksTimeoutMilliseconds = 120_000;
+    private const int SchtasksTimeoutMilliseconds = 30_000;
     private const int TaskCreateOrUpdate = 6;
     private const int TaskLogonInteractiveToken = 3;
     private const int HResultFileNotFound = unchecked((int)0x80070002);
@@ -465,7 +465,8 @@ public sealed class WindowsStartupRegistrationGateway : IStartupRegistrationGate
     private static XDocument CreateStartupTaskXml(string executablePath)
     {
         XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
-        var userName = WindowsIdentity.GetCurrent().Name;
+        using var identity = WindowsIdentity.GetCurrent();
+        var userName = identity.Name;
 
         return new XDocument(
             new XDeclaration("1.0", "UTF-16", null),
@@ -527,8 +528,9 @@ public sealed class WindowsStartupRegistrationGateway : IStartupRegistrationGate
             startInfo.CreateNoWindow = true;
             startInfo.RedirectStandardError = true;
             startInfo.RedirectStandardOutput = true;
-            startInfo.StandardOutputEncoding = Encoding.UTF8;
-            startInfo.StandardErrorEncoding = Encoding.UTF8;
+            var oemEncoding = ResolveOemEncoding();
+            startInfo.StandardOutputEncoding = oemEncoding;
+            startInfo.StandardErrorEncoding = oemEncoding;
         }
 
         try
@@ -573,6 +575,25 @@ public sealed class WindowsStartupRegistrationGateway : IStartupRegistrationGate
         catch (Exception ex)
         {
             return SchtasksResult.Failure(ex.Message);
+        }
+    }
+
+    private static int _codePagesRegistered;
+
+    private static Encoding ResolveOemEncoding()
+    {
+        try
+        {
+            if (Interlocked.Exchange(ref _codePagesRegistered, 1) == 0)
+            {
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            }
+
+            return Encoding.GetEncoding(System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
+        }
+        catch
+        {
+            return Encoding.UTF8;
         }
     }
 

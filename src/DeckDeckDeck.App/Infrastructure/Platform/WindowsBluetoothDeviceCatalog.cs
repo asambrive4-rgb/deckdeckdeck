@@ -93,6 +93,7 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
     private readonly CmNotificationCallback _notificationCallback;
     private readonly List<IntPtr> _notificationHandles = [];
     private readonly List<IntPtr> _globalNotificationHandles = [];
+    private readonly HashSet<string> _watchedInstanceIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _globalMonitoringStarted;
     private bool _disposed;
 
@@ -304,6 +305,9 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
             .ToList();
     }
 
+    internal static IReadOnlyList<WindowsBluetoothDevice> EnumerateBluetoothDevicesSnapshot(bool presentOnly = true) =>
+        EnumerateBluetoothDevices(presentOnly);
+
     internal static IReadOnlySet<Guid> GetContainerIdsForBluetoothAddress(ulong bluetoothAddress)
     {
         var addressHex = $"{bluetoothAddress:X12}";
@@ -421,15 +425,24 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
 
     public void WatchMatchedDevices(IReadOnlyList<WindowsBluetoothDevice> devices)
     {
+        var nextInstanceIds = devices
+            .Select(device => device.InstanceId)
+            .Where(instanceId => !string.IsNullOrWhiteSpace(instanceId) && instanceId.Length < MaxDeviceIdLength)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            // 감시 대상이 동일하면 불필요한 커널 CM_Register_Notification 해지·재등록을 생략한다.
+            if (_watchedInstanceIds.SetEquals(nextInstanceIds))
+            {
+                return;
+            }
+
             ClearNotifications();
 
-            foreach (var instanceId in devices
-                .Select(device => device.InstanceId)
-                .Where(instanceId => !string.IsNullOrWhiteSpace(instanceId) && instanceId.Length < MaxDeviceIdLength)
-                .Distinct(StringComparer.OrdinalIgnoreCase))
+            foreach (var instanceId in nextInstanceIds)
             {
                 var filter = new CM_NOTIFY_FILTER
                 {
@@ -451,6 +464,7 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
                     && notificationHandle != IntPtr.Zero)
                 {
                     _notificationHandles.Add(notificationHandle);
+                    _watchedInstanceIds.Add(instanceId);
                 }
             }
         }
@@ -505,7 +519,11 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
         return CrSuccess;
     }
 
-    private void ClearNotifications() => ClearHandleList(_notificationHandles);
+    private void ClearNotifications()
+    {
+        ClearHandleList(_notificationHandles);
+        _watchedInstanceIds.Clear();
+    }
 
     private static void ClearHandleList(List<IntPtr> handles)
     {
@@ -580,15 +598,16 @@ internal sealed class WindowsBluetoothDeviceCatalog : IWindowsBluetoothDeviceCat
         EnumerateBluetoothClassDevices(devices, presentOnly);
         EnumerateBluetoothLeInterfaces(devices, presentOnly);
 
-        // 동일 ContainerId 간 배터리 레벨 전파 (자식 노드/GATT -> 부모 메인 기기 노드)
+        // 동일 ContainerId 간 배터리 레벨 전파 (실제 연결된 자식 노드/GATT -> 연결된 부모 메인 기기 노드)
         var containerBatteryMap = devices.Values
-            .Where(d => d.ContainerId is not null && d.BatteryPercent is >= 0 and <= 100)
+            .Where(d => d.IsPresent && d.ContainerId is not null && d.BatteryPercent is >= 0 and <= 100)
             .GroupBy(d => d.ContainerId!.Value)
             .ToDictionary(g => g.Key, g => g.First().BatteryPercent);
 
         foreach (var (instanceId, device) in devices.ToList())
         {
-            if (device.BatteryPercent is null
+            if (device.IsPresent
+                && device.BatteryPercent is null
                 && device.ContainerId is { } containerId
                 && containerBatteryMap.TryGetValue(containerId, out var containerBattery))
             {

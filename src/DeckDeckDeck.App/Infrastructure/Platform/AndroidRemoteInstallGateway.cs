@@ -10,7 +10,7 @@ using DeckDeckDeck.App.UseCases.Ports;
 
 namespace DeckDeckDeck.App.Infrastructure.Platform;
 
-public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallGateway
+public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallGateway, IDisposable
 {
     private const string ProbeSeparator = "__DDD_PROBE_SEP__";
 
@@ -18,7 +18,9 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
     private readonly IRemoteInstallFeedbackNotifier? _feedbackNotifier;
     private readonly bool _waitForCompletion;
     private readonly SemaphoreSlim _buildQueueLock = new(1, 1);
+    private readonly CancellationTokenSource _shutdownCts = new();
     private int _queuedJobsCount;
+    private bool _disposed;
 
     public AndroidRemoteInstallGateway(IAppLogger? logger = null)
         : this(
@@ -208,10 +210,30 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
         }
 
         _ = Task.Run(
-            () => ExecuteDeploymentPipelineAsync(request, skipBuild: false, uninstallFirst: false, CancellationToken.None),
+            () => ExecuteDeploymentPipelineAsync(request, skipBuild: false, uninstallFirst: false, _shutdownCts.Token),
             CancellationToken.None);
 
         return Task.FromResult(true);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        try
+        {
+            _shutdownCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        _shutdownCts.Dispose();
+        _buildQueueLock.Dispose();
     }
 
     private async Task<bool> ExecuteDeploymentPipelineAsync(
@@ -234,6 +256,14 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
             lock (logLock)
             {
                 logBuilder.AppendLine(line);
+            }
+        }
+
+        string GetLogSnapshot()
+        {
+            lock (logLock)
+            {
+                return logBuilder.ToString();
             }
         }
 
@@ -275,10 +305,10 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
                 CancelJob);
 
             var allDevices = await ScanConnectedDevicesAsync(cancellationToken);
-            logBuilder.AppendLine($"[스캔] 연결된 전체 ADB 기기: {allDevices.Count}대");
+            AppendLog($"[스캔] 연결된 전체 ADB 기기: {allDevices.Count}대");
             foreach (var d in allDevices)
             {
-                logBuilder.AppendLine($"  - {d.DisplaySummary} ({d.ClassificationSource})");
+                AppendLog($"  - {d.DisplaySummary} ({d.ClassificationSource})");
             }
 
             var resolution = ResolveTargetDevicesForRequest(
@@ -303,8 +333,8 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
                 _feedbackNotifier?.NotifyFailed(
                     $"{headerTitle} - 기기 미연결",
                     $"연결된 {kindLabel} 기기가 없습니다. {connectedSummary}",
-                    logBuilder.ToString(),
-                    onRetry: () => _ = Task.Run(() => ExecuteDeploymentPipelineAsync(request, skipBuild: false, uninstallFirst: false, CancellationToken.None)));
+                    GetLogSnapshot(),
+                    onRetry: () => _ = Task.Run(() => ExecuteDeploymentPipelineAsync(request, skipBuild: false, uninstallFirst: false, _shutdownCts.Token)));
                 return false;
             }
 
@@ -330,7 +360,7 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
                 _feedbackNotifier?.NotifyFailed(
                     $"{headerTitle} - 경로 오류",
                     $"프로젝트 폴더를 찾을 수 없습니다: {projectRoot}",
-                    logBuilder.ToString());
+                    GetLogSnapshot());
                 return false;
             }
 
@@ -358,34 +388,48 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
 
                 AppendLog($"[빌드 시작] {gradlewPath} {assembleTask} --parallel");
 
-                var buildResult = await RunProcessCaptureAsync(
-                    gradlewPath,
-                    [assembleTask, "--parallel"],
-                    workingDirectory: projectRoot,
-                    onOutputLine: line =>
-                    {
-                        AppendLog(line);
-                        var trimmed = line.Trim();
-                        if (trimmed.StartsWith("> Task ", StringComparison.Ordinal)
-                            || trimmed.StartsWith("FAILURE:", StringComparison.Ordinal)
-                            || trimmed.StartsWith("BUILD ", StringComparison.Ordinal))
+                ProcessCaptureResult buildResult;
+                try
+                {
+                    buildResult = await RunProcessCaptureAsync(
+                        gradlewPath,
+                        [assembleTask, "--parallel"],
+                        workingDirectory: projectRoot,
+                        onOutputLine: line =>
                         {
-                            _feedbackNotifier?.NotifyProgress(
-                                "빌드",
-                                headerTitle,
-                                $"{targetSummary} · {trimmed}",
-                                CancelJob);
-                        }
-                    },
-                    cancellationToken);
+                            AppendLog(line);
+                            var trimmed = line.Trim();
+                            if (trimmed.StartsWith("> Task ", StringComparison.Ordinal)
+                                || trimmed.StartsWith("FAILURE:", StringComparison.Ordinal)
+                                || trimmed.StartsWith("BUILD ", StringComparison.Ordinal))
+                            {
+                                _feedbackNotifier?.NotifyProgress(
+                                    "빌드",
+                                    headerTitle,
+                                    $"{targetSummary} · {trimmed}",
+                                    CancelJob);
+                            }
+                        },
+                        cancellationToken);
+                }
+                catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 2)
+                {
+                    const string missingGradleMessage = "프로젝트 폴더에 gradlew.bat가 없고 시스템 PATH에서도 gradle을 찾지 못했습니다.";
+                    AppendLog($"[오류] {missingGradleMessage}");
+                    _feedbackNotifier?.NotifyFailed(
+                        $"{headerTitle} - Gradle 미발견",
+                        missingGradleMessage,
+                        GetLogSnapshot());
+                    return false;
+                }
 
                 if (buildResult.ExitCode != 0)
                 {
                     _feedbackNotifier?.NotifyFailed(
                         $"{headerTitle} - 빌드 실패",
                         $"Gradle 빌드 실패 (종료 코드 {buildResult.ExitCode}). 로그 보기를 눌러 원인을 확인하세요.",
-                        logBuilder.ToString(),
-                        onRetry: () => _ = Task.Run(() => ExecuteDeploymentPipelineAsync(request, skipBuild: false, uninstallFirst: false, CancellationToken.None)));
+                        GetLogSnapshot(),
+                        onRetry: () => _ = Task.Run(() => ExecuteDeploymentPipelineAsync(request, skipBuild: false, uninstallFirst: false, _shutdownCts.Token)));
                     return false;
                 }
             }
@@ -399,8 +443,8 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
                 _feedbackNotifier?.NotifyFailed(
                     $"{headerTitle} - APK 탐색 실패",
                     $"{matchedModule.ModuleName} 모듈의 Debug APK 파일을 찾지 못했습니다.",
-                    logBuilder.ToString(),
-                    onRetry: () => _ = Task.Run(() => ExecuteDeploymentPipelineAsync(request, skipBuild: false, uninstallFirst: false, CancellationToken.None)));
+                    GetLogSnapshot(),
+                    onRetry: () => _ = Task.Run(() => ExecuteDeploymentPipelineAsync(request, skipBuild: false, uninstallFirst: false, _shutdownCts.Token)));
                 return false;
             }
 
@@ -526,8 +570,8 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
                 _feedbackNotifier?.NotifyFailed(
                     $"{headerTitle} - {failureLabel}",
                     detailMessage,
-                    logBuilder.ToString(),
-                    onRetry: () => _ = Task.Run(() => ExecuteDeploymentPipelineAsync(request, skipBuild: true, uninstallFirst: false, CancellationToken.None)),
+                    GetLogSnapshot(),
+                    onRetry: () => _ = Task.Run(() => ExecuteDeploymentPipelineAsync(request, skipBuild: true, uninstallFirst: false, _shutdownCts.Token)),
                     onUninstallAndReinstall: uninstallAndReinstallCallback);
                 return false;
             }
@@ -564,12 +608,12 @@ public sealed partial class AndroidRemoteInstallGateway : IAndroidRemoteInstallG
         catch (Exception ex)
         {
             _logger?.Log($"Remote install failed: {headerTitle}", ex);
-            logBuilder.AppendLine(ex.ToString());
+            AppendLog(ex.ToString());
             _feedbackNotifier?.NotifyFailed(
                 $"{headerTitle} - 실행 오류",
                 ex.Message,
-                logBuilder.ToString(),
-                onRetry: () => _ = Task.Run(() => ExecuteDeploymentPipelineAsync(request, skipBuild: false, uninstallFirst: false, CancellationToken.None)));
+                GetLogSnapshot(),
+                onRetry: () => _ = Task.Run(() => ExecuteDeploymentPipelineAsync(request, skipBuild: false, uninstallFirst: false, _shutdownCts.Token)));
             return false;
         }
         finally

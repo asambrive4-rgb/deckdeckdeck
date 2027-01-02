@@ -1,7 +1,8 @@
 <UserControl x:Class="DeckDeckDeck.App.Views.HotkeyEditView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:converters="clr-namespace:DeckDeckDeck.App.Views.Converters">
+             xmlns:converters="clr-namespace:DeckDeckDeck.App.Views.Converters"
+             xmlns:panels="clr-namespace:DeckDeckDeck.App.Views.SnippetEditPanels">
     <UserControl.Resources>
         <ResourceDictionary>
             <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
@@ -94,60 +95,8 @@
                         Style="{StaticResource Deck.InfoPanelBorderStyle}"
                         Margin="0,0,0,12">
                     <StackPanel>
-                        <!-- 1. 붙여넣기 (문구 붙여넣기 / 파일 붙여넣기) -->
-                        <StackPanel Style="{StaticResource Deck.FieldGroupStyle}"
-                                    Visibility="{Binding IsPasteAction, Converter={StaticResource BooleanToVisibilityConverter}}">
-                            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
-                                       Text="붙여넣기 유형" />
-                            <UniformGrid Columns="2" Margin="-3,0,-3,10">
-                                <RadioButton Content="문구 붙여넣기"
-                                             GroupName="HotkeyPasteSubMode"
-                                             IsChecked="{Binding IsPasteTextMode, Mode=TwoWay}"
-                                             Style="{StaticResource Deck.SubModeToggleStyle}" />
-                                <RadioButton Content="파일 붙여넣기"
-                                             GroupName="HotkeyPasteSubMode"
-                                             IsChecked="{Binding IsFilePasteMode, Mode=TwoWay}"
-                                             Style="{StaticResource Deck.SubModeToggleStyle}" />
-                            </UniformGrid>
-
-                            <StackPanel Visibility="{Binding IsPasteTextMode, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
-                                           Text="붙여넣을 문구" />
-                                <TextBox MinHeight="90"
-                                         MaxHeight="220"
-                                         AcceptsReturn="True"
-                                         AcceptsTab="True"
-                                         Style="{StaticResource Deck.TextBoxStyle}"
-                                         Text="{Binding Content, UpdateSourceTrigger=PropertyChanged}"
-                                         TextWrapping="Wrap"
-                                         VerticalScrollBarVisibility="Auto" />
-                                <TextBlock Margin="0,12,0,6"
-                                           Style="{StaticResource Deck.FieldLabelTextStyle}"
-                                           Text="붙여넣기 방식" />
-                                <ComboBox ItemsSource="{Binding PasteShortcutModeOptions}"
-                                          SelectedValue="{Binding PasteShortcutMode, Mode=TwoWay}"
-                                          SelectedValuePath="Mode"
-                                          DisplayMemberPath="Label"
-                                          Style="{StaticResource Deck.ComboBoxStyle}" />
-                            </StackPanel>
-
-                            <StackPanel Visibility="{Binding IsFilePasteMode, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
-                                           Text="{Binding FilePathLabel}" />
-                                <TextBox Style="{StaticResource Deck.TextBoxStyle}"
-                                         Text="{Binding LaunchPath, UpdateSourceTrigger=PropertyChanged}" />
-                                <WrapPanel Margin="0,8,0,-6">
-                                    <Button Margin="0,0,8,6"
-                                            Command="{Binding ChooseLaunchFileCommand}"
-                                            Style="{StaticResource Deck.ImageActionButtonStyle}"
-                                            Content="{Binding FilePickerButtonText}" />
-                                </WrapPanel>
-                                <TextBlock Margin="0,8,0,0"
-                                           Foreground="{StaticResource Deck.Brush.Text.Secondary}"
-                                           Text="직전에 사용하던 탐색기 또는 파일 붙여넣기를 지원하는 앱에 전달합니다."
-                                           TextWrapping="Wrap" />
-                            </StackPanel>
-                        </StackPanel>
+                        <!-- 1. 붙여넣기 (공용 패널 재사용) -->
+                        <panels:SnippetEditPastePanel Visibility="{Binding IsPasteAction, Converter={StaticResource BooleanToVisibilityConverter}}" />
 
                         <!-- 2. 열기 · 실행 (파일·폴더·앱 / 웹 주소 URL) -->
                         <StackPanel Style="{StaticResource Deck.FieldGroupStyle}"
@@ -194,30 +143,8 @@
                             </StackPanel>
                         </StackPanel>
 
-                        <!-- 3. 미디어 제어 -->
-                        <StackPanel Style="{StaticResource Deck.FieldGroupStyle}"
-                                    Visibility="{Binding IsMediaAction, Converter={StaticResource BooleanToVisibilityConverter}}">
-                            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
-                                       Text="제어 대상" />
-                            <ComboBox ItemsSource="{Binding MediaProviderOptions}"
-                                      SelectedValue="{Binding SelectedMediaProvider, Mode=TwoWay}"
-                                      SelectedValuePath="Provider"
-                                      DisplayMemberPath="Label"
-                                      Style="{StaticResource Deck.ComboBoxStyle}" />
-                            <TextBlock Margin="0,10,0,6"
-                                       Style="{StaticResource Deck.FieldLabelTextStyle}"
-                                       Text="미디어 명령" />
-                            <ComboBox ItemsSource="{Binding MediaCommandOptions}"
-                                      SelectedValue="{Binding SelectedMediaCommand, Mode=TwoWay}"
-                                      SelectedValuePath="Command"
-                                      DisplayMemberPath="Label"
-                                      Style="{StaticResource Deck.ComboBoxStyle}" />
-                            <TextBlock Margin="0,8,0,0"
-                                       Foreground="{StaticResource Deck.Brush.Text.Secondary}"
-                                       Text="{Binding SpotifyMediaConnectionNotice}"
-                                       TextWrapping="Wrap"
-                                       Visibility="{Binding ShowSpotifyMediaConnectionNotice, Converter={StaticResource BooleanToVisibilityConverter}}" />
-                        </StackPanel>
+                        <!-- 3. 미디어 제어 (공용 패널 재사용) -->
+                        <panels:SnippetEditMediaPanel Visibility="{Binding IsMediaAction, Converter={StaticResource BooleanToVisibilityConverter}}" />
 
                         <!-- 4. 시스템 · 편의 (화면 끄기 / 블루투스 / 기본 브라우저, 타이머는 슬롯 전용) -->
                         <StackPanel Style="{StaticResource Deck.FieldGroupStyle}"
@@ -370,13 +297,8 @@
                             </Border>
                         </StackPanel>
 
-                        <!-- 5. 터미널 안내 문구 -->
-                        <TextBlock Margin="0,0,0,4"
-                                   Foreground="{StaticResource Deck.Brush.Text.Secondary}"
-                                   FontSize="12"
-                                   Text="cmd 또는 PowerShell에서 실행할 명령을 직접 입력합니다."
-                                   TextWrapping="Wrap"
-                                   Visibility="{Binding IsTerminalAction, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                        <!-- 5. 터미널 안내 문구 (공용 패널 재사용) -->
+                        <panels:SnippetEditTerminalPanel Visibility="{Binding IsTerminalAction, Converter={StaticResource BooleanToVisibilityConverter}}" />
 
                         <!-- 6. Android (무선 ADB 연결만 지원, 원격설치는 슬롯 전용) -->
                         <StackPanel Style="{StaticResource Deck.FieldGroupStyle}"
@@ -409,50 +331,8 @@
                             </Border>
                         </StackPanel>
 
-                        <!-- 터미널 직접 입력 / 프리셋 고급 설정 -->
-                        <StackPanel Margin="0,6,0,0"
-                                    Visibility="{Binding ShowTerminalCommandEditor, Converter={StaticResource BooleanToVisibilityConverter}}">
-                            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
-                                       Text="실행 셸" />
-                            <ComboBox ItemsSource="{Binding TerminalShellOptions}"
-                                      SelectedValue="{Binding SelectedTerminalShell, Mode=TwoWay}"
-                                      SelectedValuePath="Shell"
-                                      DisplayMemberPath="Label"
-                                      Style="{StaticResource Deck.ComboBoxStyle}" />
-                            <CheckBox Margin="0,10,0,0"
-                                      Content="관리자 권한으로 실행"
-                                      Style="{StaticResource Deck.CheckBoxStyle}"
-                                      IsChecked="{Binding RunAsAdministrator}" />
-                            <CheckBox Margin="0,8,0,0"
-                                      Content="터미널 창으로 열기"
-                                      Style="{StaticResource Deck.CheckBoxStyle}"
-                                      IsChecked="{Binding OpenTerminalWindow}" />
-                            <TextBlock Margin="0,12,0,0"
-                                       Style="{StaticResource Deck.FieldLabelTextStyle}"
-                                       Text="작업 폴더 (선택)" />
-                            <TextBox Style="{StaticResource Deck.TextBoxStyle}"
-                                     Text="{Binding TerminalWorkingDirectory, UpdateSourceTrigger=PropertyChanged}" />
-                            <Button Margin="0,8,0,8"
-                                    HorizontalAlignment="Left"
-                                    Command="{Binding ChooseTerminalWorkingDirectoryCommand}"
-                                    Style="{StaticResource Deck.ImageActionButtonStyle}"
-                                    Content="폴더 선택" />
-                            <TextBlock Style="{StaticResource Deck.FieldLabelTextStyle}"
-                                       Text="터미널 명령" />
-                            <TextBox MinHeight="80"
-                                     MaxHeight="180"
-                                     AcceptsReturn="True"
-                                     AcceptsTab="True"
-                                     FontFamily="Cascadia Code, Consolas"
-                                     Style="{StaticResource Deck.TextBoxStyle}"
-                                     Text="{Binding TerminalCommand, UpdateSourceTrigger=PropertyChanged}"
-                                     TextWrapping="Wrap"
-                                     VerticalScrollBarVisibility="Auto" />
-                            <TextBlock Margin="0,8,0,0"
-                                       Foreground="{StaticResource Deck.Brush.Text.Secondary}"
-                                       Text="신뢰하는 명령만 저장하고 실행하세요. 명령을 비우면 작업 폴더에서 셸만 엽니다. 관리자 권한 실행 시 Windows 확인창이 표시될 수 있습니다."
-                                       TextWrapping="Wrap" />
-                        </StackPanel>
+                        <!-- 터미널 직접 입력 / 프리셋 고급 설정 (공용 패널 재사용) -->
+                        <panels:SnippetEditTerminalCommandEditor Visibility="{Binding ShowTerminalCommandEditor, Converter={StaticResource BooleanToVisibilityConverter}}" />
                     </StackPanel>
                 </Border>
 

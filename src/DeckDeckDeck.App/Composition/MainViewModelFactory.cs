@@ -46,8 +46,7 @@ internal static class MainViewModelFactory
             createPasteSelectionCompletion
                 ?? (() => completePasteSelection ?? (() => { })));
         var actionExecutionCoordinator = new ActionExecutionCoordinator(
-            new LoadSettingsUseCase(services.SettingsRepository),
-            new PrepareSnippetActionUseCase(),
+            services.SettingsRepository,
             services.ExecuteSnippetActionUseCase,
             callbacks,
             message => viewModel?.ReportBackgroundStatus(message),

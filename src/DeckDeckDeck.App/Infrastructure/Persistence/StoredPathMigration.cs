@@ -1,12 +1,8 @@
-// 역할: 프로그램 업데이트 시 구버전의 파일 저장 경로를 최신 경로로 안전하게 이전합니다.
+// 역할: 프로그램 업데이트 시 구버전의 파일 저장 경로를 단일 SQLite 연결·트랜잭션으로 최신 상대 경로로 안전하게 이전합니다.
 using DeckDeckDeck.App.Data;
-using DeckDeckDeck.App.Infrastructure.Gateways;
-using DeckDeckDeck.App.Infrastructure.Persistence;
-using DeckDeckDeck.App.Infrastructure.Platform;
 using DeckDeckDeck.App.Infrastructure.Storage;
-using DeckDeckDeck.App.Models;
-using DeckDeckDeck.App.UseCases;
 using DeckDeckDeck.App.UseCases.Ports;
+using Microsoft.Data.Sqlite;
 
 namespace DeckDeckDeck.App.Infrastructure.Persistence;
 
@@ -25,36 +21,84 @@ public sealed class StoredPathMigration : IStoredPathMigrationGateway
 
     public void NormalizeManagedPaths()
     {
-        using var dbContext = _dbContextFactory.Create();
-        var changed = false;
+        using var connection = _dbContextFactory.OpenConnection();
+        using var transaction = connection.BeginTransaction();
 
-        foreach (var category in dbContext.Categories)
+        NormalizeTable(connection, transaction, "Categories", hasAutoIcon: false);
+        NormalizeTable(connection, transaction, "Snippets", hasAutoIcon: true);
+        NormalizeTable(connection, transaction, "HotkeyActions", hasAutoIcon: true);
+
+        transaction.Commit();
+    }
+
+    private void NormalizeTable(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string tableName,
+        bool hasAutoIcon)
+    {
+        var updates = new List<(string Id, string? ImagePath, string? ThumbnailPath, string? AutoIconPath)>();
+
+        using (var select = connection.CreateCommand())
         {
-            changed |= NormalizePath(value => category.ImagePath = value, category.ImagePath);
-            changed |= NormalizePath(value => category.ThumbnailPath = value, category.ThumbnailPath);
+            select.Transaction = transaction;
+            select.CommandText = hasAutoIcon
+                ? $"SELECT \"Id\", \"ImagePath\", \"ThumbnailPath\", \"AutoIconPath\" FROM \"{tableName}\";"
+                : $"SELECT \"Id\", \"ImagePath\", \"ThumbnailPath\" FROM \"{tableName}\";";
+
+            using var reader = select.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = reader.GetString(0);
+                var imagePath = SqliteValueCodec.ReadNullableString(reader, 1);
+                var thumbnailPath = SqliteValueCodec.ReadNullableString(reader, 2);
+                var autoIconPath = hasAutoIcon ? SqliteValueCodec.ReadNullableString(reader, 3) : null;
+
+                var changed = TryNormalize(ref imagePath);
+                changed |= TryNormalize(ref thumbnailPath);
+                if (hasAutoIcon)
+                {
+                    changed |= TryNormalize(ref autoIconPath);
+                }
+
+                if (changed)
+                {
+                    updates.Add((id, imagePath, thumbnailPath, autoIconPath));
+                }
+            }
         }
 
-        foreach (var snippet in dbContext.Snippets)
+        if (updates.Count == 0)
         {
-            changed |= NormalizePath(value => snippet.ImagePath = value, snippet.ImagePath);
-            changed |= NormalizePath(value => snippet.ThumbnailPath = value, snippet.ThumbnailPath);
-            changed |= NormalizePath(value => snippet.AutoIconPath = value, snippet.AutoIconPath);
+            return;
         }
 
-        foreach (var hotkeyAction in dbContext.HotkeyActions)
-        {
-            changed |= NormalizePath(value => hotkeyAction.ImagePath = value, hotkeyAction.ImagePath);
-            changed |= NormalizePath(value => hotkeyAction.ThumbnailPath = value, hotkeyAction.ThumbnailPath);
-            changed |= NormalizePath(value => hotkeyAction.AutoIconPath = value, hotkeyAction.AutoIconPath);
-        }
+        using var update = connection.CreateCommand();
+        update.Transaction = transaction;
+        update.CommandText = hasAutoIcon
+            ? $"UPDATE \"{tableName}\" SET \"ImagePath\" = @imagePath, \"ThumbnailPath\" = @thumbnailPath, \"AutoIconPath\" = @autoIconPath WHERE \"Id\" = @id;"
+            : $"UPDATE \"{tableName}\" SET \"ImagePath\" = @imagePath, \"ThumbnailPath\" = @thumbnailPath WHERE \"Id\" = @id;";
 
-        if (changed)
+        var idParam = update.Parameters.Add("@id", SqliteType.Text);
+        var imageParam = update.Parameters.Add("@imagePath", SqliteType.Text);
+        var thumbParam = update.Parameters.Add("@thumbnailPath", SqliteType.Text);
+        var autoIconParam = hasAutoIcon ? update.Parameters.Add("@autoIconPath", SqliteType.Text) : null;
+
+        foreach (var item in updates)
         {
-            dbContext.SaveChanges();
+            idParam.Value = item.Id;
+            imageParam.Value = (object?)item.ImagePath ?? DBNull.Value;
+            thumbParam.Value = (object?)item.ThumbnailPath ?? DBNull.Value;
+            if (autoIconParam is not null)
+            {
+                autoIconParam.Value = (object?)item.AutoIconPath ?? DBNull.Value;
+            }
+
+            update.ExecuteNonQuery();
         }
     }
 
-    private bool NormalizePath(Action<string?> setValue, string? currentValue)
+    private bool TryNormalize(ref string? currentValue)
     {
         if (!_fileStorageService.TryGetManagedRelativePath(currentValue, out var relativePath)
             || string.Equals(currentValue, relativePath, StringComparison.Ordinal))
@@ -62,7 +106,7 @@ public sealed class StoredPathMigration : IStoredPathMigrationGateway
             return false;
         }
 
-        setValue(relativePath);
+        currentValue = relativePath;
         return true;
     }
 }

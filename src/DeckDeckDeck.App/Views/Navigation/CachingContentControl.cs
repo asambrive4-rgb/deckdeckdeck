@@ -19,6 +19,12 @@ public sealed class CachingContentControl : Grid
         typeof(CachingContentControl),
         new PropertyMetadata(null, OnContentChanged));
 
+    public static readonly DependencyProperty CacheInvalidationVersionProperty = DependencyProperty.Register(
+        nameof(CacheInvalidationVersion),
+        typeof(int),
+        typeof(CachingContentControl),
+        new PropertyMetadata(0, OnCacheInvalidationVersionChanged));
+
     private const int MaxCachedHomeViews = 1;
     private const int MaxCachedCategoryViews = 3;
     private static readonly Duration FirstShowFadeDuration = TimeSpan.FromMilliseconds(120);
@@ -40,9 +46,32 @@ public sealed class CachingContentControl : Grid
         set => SetValue(ContentProperty, value);
     }
 
+    public int CacheInvalidationVersion
+    {
+        get => (int)GetValue(CacheInvalidationVersionProperty);
+        set => SetValue(CacheInvalidationVersionProperty, value);
+    }
+
     private static void OnContentChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         ((CachingContentControl)d).Present(e.NewValue);
+    }
+
+    private static void OnCacheInvalidationVersionChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        ((CachingContentControl)d).EvictInactiveCachedViews();
+    }
+
+    private void EvictInactiveCachedViews()
+    {
+        // 네비게이터가 ViewModel 캐시를 비울 때 현재 표시 중이 아닌 stale 시각 트리도 즉시 해제한다.
+        var keysToRemove = _cache.Keys
+            .Where(key => !ReferenceEquals(key, _currentContent))
+            .ToList();
+        foreach (var key in keysToRemove)
+        {
+            RemoveCached(key);
+        }
     }
 
     private void OnHostLoaded(object sender, RoutedEventArgs e)

@@ -46,6 +46,10 @@
     <SolidColorBrush x:Key="Deck.Brush.Background.Empty" Color="{StaticResource Deck.Color.Background.Empty}" />
     <SolidColorBrush x:Key="Deck.Brush.Background.Warning" Color="{StaticResource Deck.Color.Background.Warning}" />
     <SolidColorBrush x:Key="Deck.Brush.Background.DangerSoft" Color="{StaticResource Deck.Color.Background.DangerSoft}" />
+    <SolidColorBrush x:Key="Deck.Brush.Background.SurfaceSelected" Color="#FAF6F0" />
+    <SolidColorBrush x:Key="Deck.Brush.Background.ToastError" Color="#FFF1EE" />
+    <SolidColorBrush x:Key="Deck.Brush.Border.ToastError" Color="#C83E32" />
+    <SolidColorBrush x:Key="Deck.Brush.Text.ToastError" Color="#8F221A" />
     <SolidColorBrush x:Key="Deck.Brush.Line.Soft" Color="{StaticResource Deck.Color.Line.Soft}" />
     <SolidColorBrush x:Key="Deck.Brush.Line.Strong" Color="{StaticResource Deck.Color.Line.Strong}" />
     <SolidColorBrush x:Key="Deck.Brush.Line.Muted" Color="{StaticResource Deck.Color.Line.Muted}" />

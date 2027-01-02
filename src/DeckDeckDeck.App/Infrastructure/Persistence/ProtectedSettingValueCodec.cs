@@ -19,12 +19,6 @@ internal static class ProtectedSettingValueCodec
         return Convert.ToBase64String(protectedBytes);
     }
 
-    public static string Unprotect(string value)
-    {
-        TryUnprotect(value, out var plaintext);
-        return plaintext;
-    }
-
     public static bool TryUnprotect(string? value, out string plaintext)
     {
         if (string.IsNullOrEmpty(value))

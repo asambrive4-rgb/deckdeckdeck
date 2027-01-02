@@ -22,11 +22,13 @@ internal sealed class AppCompositionBootstrap
     public AppCompositionBootstrap(
         AppStoragePaths storagePaths,
         AppDbContextFactory dbContextFactory,
-        FileLogger fileLogger)
+        FileLogger fileLogger,
+        SettingsRepository settingsRepository)
     {
         StoragePaths = storagePaths;
         DbContextFactory = dbContextFactory;
         FileLogger = fileLogger;
+        SettingsRepository = settingsRepository;
     }
 
     public AppStoragePaths StoragePaths { get; }
@@ -34,6 +36,8 @@ internal sealed class AppCompositionBootstrap
     public AppDbContextFactory DbContextFactory { get; }
 
     public FileLogger FileLogger { get; }
+
+    public SettingsRepository SettingsRepository { get; }
 }
 
 internal sealed record AppComposition(
@@ -61,8 +65,8 @@ internal sealed record AppComposition(
     ResolveCategoryHotkeyUseCase ResolveCategoryHotkeyUseCase,
     ISpotifyConnectionUseCase SpotifyConnectionUseCase,
     IClipboardAdapter ClipboardAdapter,
-    ISlotTimerUseCases SlotTimerUseCases,
-    ISlotTimerCoordinator SlotTimerCoordinator,
+    SlotTimerUseCases SlotTimerUseCases,
+    SlotTimerCoordinator SlotTimerCoordinator,
     IAndroidRemoteInstallGateway? AndroidRemoteInstallGateway = null,
     IBluetoothDeviceControlGateway? BluetoothDeviceControlGateway = null,
     IWebPageMetadataGateway? WebPageMetadataGateway = null,
@@ -85,6 +89,7 @@ internal sealed record AppComposition(
         {
             appStoragePaths = new AppStoragePaths();
             appStoragePaths.EnsureCreated();
+            appStoragePaths.CleanupStaleTempDirectories();
         }
 
         AppDbContextFactory dbContextFactory;
@@ -95,6 +100,7 @@ internal sealed record AppComposition(
         }
 
         FileLogger fileLogger;
+        SettingsRepository settingsRepository;
         using (startupTiming?.Measure("startup maintenance"))
         {
             fileLogger = new FileLogger(appStoragePaths);
@@ -102,9 +108,21 @@ internal sealed record AppComposition(
                 new StartupMaintenanceStateRepository(dbContextFactory),
                 new StoredPathMigration(dbContextFactory, appStoragePaths))
                 .Execute();
+
+            // 첫 설정 조회와 DPAPI 복호화를 백그라운드 스레드에서 미리 완료해 UI 스레드 DB 대기를 없앤다.
+            settingsRepository = new SettingsRepository(dbContextFactory);
+            _ = settingsRepository.Load();
         }
 
-        return new AppCompositionBootstrap(appStoragePaths, dbContextFactory, fileLogger);
+        return new AppCompositionBootstrap(appStoragePaths, dbContextFactory, fileLogger, settingsRepository);
+    }
+
+    public void Dispose()
+    {
+        (SlotTimerUseCases as IDisposable)?.Dispose();
+        (ClipboardPasteGateway as IDisposable)?.Dispose();
+        (AndroidRemoteInstallGateway as IDisposable)?.Dispose();
+        (BluetoothDeviceControlGateway as IDisposable)?.Dispose();
     }
 
     /// <summary>
@@ -134,13 +152,13 @@ internal sealed record AppComposition(
         ISpotifyMediaActionGateway spotifyMediaActionGatewayAdapter;
         ExecuteSnippetActionUseCase executeSnippetActionUseCase;
         ResolveCategoryHotkeyUseCase resolveCategoryHotkeyUseCase;
-        ISlotTimerUseCases slotTimerUseCases;
-        ISlotTimerCoordinator slotTimerCoordinator;
+        SlotTimerUseCases slotTimerUseCases;
+        SlotTimerCoordinator slotTimerCoordinator;
 
         using (startupTiming?.Measure("core composition"))
         {
             categoryRepository = new CategoryRepository(dbContextFactory);
-            settingsRepository = new SettingsRepository(dbContextFactory);
+            settingsRepository = bootstrap.SettingsRepository;
             snippetRepository = new SnippetRepository(dbContextFactory);
             hotkeyActionRepository = new HotkeyActionRepository(dbContextFactory);
             storedImagePathResolver = new StoredImagePathResolver(appStoragePaths);
@@ -272,8 +290,8 @@ internal sealed record AppComposition(
         SlotGridViewModelFactory slotGridViewModelFactory,
         IClipboardAdapter? clipboardAdapter,
         IFilePasteGateway? filePasteGateway = null,
-        ISlotTimerUseCases? slotTimerUseCases = null,
-        ISlotTimerCoordinator? slotTimerCoordinator = null,
+        SlotTimerUseCases? slotTimerUseCases = null,
+        SlotTimerCoordinator? slotTimerCoordinator = null,
         IDisplayPowerGateway? displayPowerGateway = null,
         IBluetoothDeviceControlGateway? bluetoothDeviceControlGateway = null,
         IAndroidRemoteInstallGateway? androidRemoteInstallGateway = null,
@@ -364,9 +382,8 @@ internal sealed record AppComposition(
         IAutoBackupCoordinator? autoBackupCoordinator,
         Func<ExecutableAction, Task> executeActionAsync,
         IBluetoothAudioStatusGateway? bluetoothAudioStatusGateway = null,
-        IBluetoothAudioStatusUseCase? bluetoothAudioStatusUseCase = null)
+        BluetoothAudioStatusUseCase? bluetoothAudioStatusUseCase = null)
     {
-        var loadSettingsUseCase = new LoadSettingsUseCase(SettingsRepository);
         var saveCategoryUseCase = new SaveCategoryUseCase(
             CategoryRepository,
             SettingsRepository,
@@ -389,13 +406,12 @@ internal sealed record AppComposition(
         var navigatorDependencies = new MainViewModelNavigatorDependencies(
             new LoadHomeGridUseCase(CategoryRepository, SettingsRepository),
             new LoadCategoryGridUseCase(SnippetRepository, SettingsRepository),
-            new GetCategoryByIdUseCase(CategoryRepository),
-            new GetSnippetByIdUseCase(SnippetRepository),
+            CategoryRepository,
+            SnippetRepository,
             new LoadCategoryEditorStateUseCase(CategoryRepository, SettingsRepository),
             new LoadSnippetEditorStateUseCase(SnippetRepository, SettingsRepository, CategoryRepository),
-            new LoadHotkeyActionsUseCase(HotkeyActionRepository),
-            new GetHotkeyActionByIdUseCase(HotkeyActionRepository),
-            new LoadHotkeyActionEditorStateUseCase(SettingsRepository),
+            HotkeyActionRepository,
+            SettingsRepository,
             saveCategoryUseCase,
             new DeleteCategoryUseCase(
                 CategoryRepository,
@@ -434,7 +450,6 @@ internal sealed record AppComposition(
                 HotkeyActionRepository,
                 ImageFileRepository,
                 autoBackupCoordinator),
-            loadSettingsUseCase,
             saveAppPreferencesUseCase,
             new CreateManualBackupUseCase(BackupGateway),
             new RestoreBackupUseCase(BackupGateway),
@@ -473,7 +488,7 @@ internal sealed record AppComposition(
 
         return new MainViewModelDependencies(
             navigatorDependencies,
-            loadSettingsUseCase,
+            SettingsRepository,
             new SaveWindowPlacementUseCase(SettingsRepository, FileLogger),
             ResolveCategoryHotkeyUseCase,
             new LoadDirectHotkeyRegistrationsUseCase(HotkeyActionRepository),

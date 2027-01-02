@@ -19,21 +19,43 @@ internal sealed class ThumbnailGenerator
 
     public void CreateThumbnail(string sourcePath, string thumbnailPath)
     {
-        var source = new BitmapImage();
-        source.BeginInit();
-        source.CacheOption = BitmapCacheOption.OnLoad;
-        source.UriSource = new Uri(sourcePath, UriKind.Absolute);
-        source.EndInit();
-        source.Freeze();
+        int originalWidth;
+        int originalHeight;
+        using (var probeStream = File.OpenRead(sourcePath))
+        {
+            var decoder = BitmapDecoder.Create(
+                probeStream,
+                BitmapCreateOptions.DelayCreation,
+                BitmapCacheOption.None);
+            if (decoder.Frames.Count == 0)
+            {
+                throw new InvalidOperationException("이미지를 불러올 수 없습니다.");
+            }
 
-        if (source.PixelWidth <= 0 || source.PixelHeight <= 0)
+            originalWidth = decoder.Frames[0].PixelWidth;
+            originalHeight = decoder.Frames[0].PixelHeight;
+        }
+
+        if (originalWidth <= 0 || originalHeight <= 0)
         {
             throw new InvalidOperationException("이미지를 불러올 수 없습니다.");
         }
 
-        var longestSide = Math.Max(source.PixelWidth, source.PixelHeight);
-        var scale = (double)ThumbnailMaxPixels / longestSide;
-        var thumbnail = new TransformedBitmap(source, new ScaleTransform(scale, scale));
+        // 원본 4K 이미지를 전체 크기로 디코딩(수십 MB)하지 않고 96px 이하로 직접 디코드한다.
+        var thumbnail = new BitmapImage();
+        thumbnail.BeginInit();
+        thumbnail.CacheOption = BitmapCacheOption.OnLoad;
+        thumbnail.UriSource = new Uri(sourcePath, UriKind.Absolute);
+        if (originalWidth >= originalHeight)
+        {
+            thumbnail.DecodePixelWidth = Math.Min(originalWidth, ThumbnailMaxPixels);
+        }
+        else
+        {
+            thumbnail.DecodePixelHeight = Math.Min(originalHeight, ThumbnailMaxPixels);
+        }
+
+        thumbnail.EndInit();
         thumbnail.Freeze();
 
         var encoder = new PngBitmapEncoder();

@@ -136,6 +136,25 @@ public sealed class AppInstanceCoordinator : IAppInstanceCoordinator
             }
             catch (IOException)
             {
+                try
+                {
+                    await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                try
+                {
+                    await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
             }
             catch (ObjectDisposedException)
             {
@@ -146,7 +165,7 @@ public sealed class AppInstanceCoordinator : IAppInstanceCoordinator
 
     private static string CreateUserScopedNameSuffix()
     {
-        var identity = WindowsIdentity.GetCurrent();
+        using var identity = WindowsIdentity.GetCurrent();
         var value = identity.User?.Value ?? Environment.UserName;
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(value));
 

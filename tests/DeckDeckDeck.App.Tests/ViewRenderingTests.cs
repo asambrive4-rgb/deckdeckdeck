@@ -194,7 +194,7 @@ public sealed class ViewRenderingTests
                 {
                     Assert.Equal(TextWrapping.Wrap, textBlock.TextWrapping);
                     Assert.Equal(22, textBlock.LineHeight);
-                    Assert.Equal(LineStackingStrategy.BlockLineHeight, textBlock.LineStackingStrategy);
+                    Assert.Equal(LineStackingStrategy.MaxHeight, textBlock.LineStackingStrategy);
                     Assert.Equal(66, textBlock.MaxHeight);
                 });
             }
@@ -578,7 +578,7 @@ public sealed class ViewRenderingTests
                 var services = CreateServices();
                 var viewModel = new HotkeyEditViewModel(
                     action: null,
-                    new LoadHotkeyActionEditorStateUseCase(services.SettingsRepository).Execute(),
+                    new HotkeyActionEditorState(SpotifyConnectionState.FromSettings(services.SettingsRepository.Load())),
                     new SaveHotkeyActionUseCase(services.HotkeyActionRepository),
                     new DeleteHotkeyActionUseCase(services.HotkeyActionRepository, services.ImageFileRepository),
                     new DialogAdapter(),

@@ -49,24 +49,4 @@ public sealed class WindowPlacementRulesTests
             LastWindowTop = 376
         }));
     }
-
-    [Fact]
-    public void PreparePastePalettePresentationBringsToFrontWhenSettingEnabled()
-    {
-        var useCase = new PreparePastePalettePresentationUseCase();
-        var result = useCase.Execute(new PreparePastePalettePresentationRequest(
-            new AppSettings { BringWindowToFrontOnHotkey = true }));
-
-        Assert.Equal(PastePaletteZOrderMode.BringToFrontTemporarily, result.ZOrderMode);
-    }
-
-    [Fact]
-    public void PreparePastePalettePresentationSendsToBottomWhenSettingDisabled()
-    {
-        var useCase = new PreparePastePalettePresentationUseCase();
-        var result = useCase.Execute(new PreparePastePalettePresentationRequest(
-            new AppSettings { BringWindowToFrontOnHotkey = false }));
-
-        Assert.Equal(PastePaletteZOrderMode.SendToBottom, result.ZOrderMode);
-    }
 }

@@ -119,4 +119,60 @@ public sealed class SonyMdrProtocolTests
     {
         Assert.False(SonyMdrProtocol.TryParseBattery(payload, out _));
     }
+
+    [Fact]
+    public async Task ReadBatteryAsync_ConcurrentCallsForSameAddress_DeduplicateToSingleQuery()
+    {
+        var queryCount = 0;
+        var gate = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reader = new WindowsSonyBatteryReader((_, _) =>
+        {
+            Interlocked.Increment(ref queryCount);
+            return gate.Task;
+        });
+
+        var first = reader.ReadBatteryAsync(0x112233445566, CancellationToken.None);
+        var second = reader.ReadBatteryAsync(0x112233445566, CancellationToken.None);
+        gate.SetResult(77);
+
+        var results = await Task.WhenAll(first, second);
+
+        Assert.Equal([77, 77], results);
+        Assert.Equal(1, queryCount);
+    }
+
+    [Fact]
+    public async Task InvalidateFailureCache_AllowsImmediateRetryAfterFailure()
+    {
+        var queryCount = 0;
+        var reader = new WindowsSonyBatteryReader((_, _) =>
+        {
+            var n = Interlocked.Increment(ref queryCount);
+            return Task.FromResult<int?>(n == 1 ? null : 91);
+        });
+
+        Assert.Null(await reader.ReadBatteryAsync(0x112233445566, CancellationToken.None));
+        Assert.Null(await reader.ReadBatteryAsync(0x112233445566, CancellationToken.None));
+        Assert.Equal(1, queryCount);
+
+        reader.InvalidateFailureCache();
+        Assert.Equal(91, await reader.ReadBatteryAsync(0x112233445566, CancellationToken.None));
+        Assert.Equal(2, queryCount);
+    }
+
+    [Fact]
+    public void Feed_OversizedCorruptFrame_ResetsSafelyAndDecodesSubsequentValidFrame()
+    {
+        var accumulator = new SonyMdrProtocol.FrameAccumulator();
+        var oversized = new byte[5000];
+        oversized[0] = 0x3E;
+        Array.Fill(oversized, (byte)0x41, 1, oversized.Length - 1);
+
+        Assert.Empty(accumulator.Feed(oversized));
+
+        var validBytes = Convert.FromHexString("3E0C010000000423005F00933C");
+        var frame = Assert.Single(accumulator.Feed(validBytes));
+        Assert.True(SonyMdrProtocol.TryParseBattery(frame.Payload, out var battery));
+        Assert.Equal(95, battery);
+    }
 }

@@ -143,8 +143,7 @@ public sealed class PasteSelectionSessionTests
             () => session.CreateCompletion(() => completedCount++));
 
         var coordinator = new ActionExecutionCoordinator(
-            new LoadSettingsUseCase(services.SettingsRepository),
-            new PrepareSnippetActionUseCase(),
+            services.SettingsRepository,
             useCase,
             callbacks,
             _ => { },

@@ -216,7 +216,7 @@ public sealed class SettingsViewModelTests
         viewModel.RestoreBackupCommand.Execute(null);
 
         Assert.Equal(1, dialogService.ConfirmCount);
-        Assert.Equal(1, dialogService.InformationCount);
+        Assert.Equal(0, dialogService.InformationCount);
         Assert.Equal("Restored", services.CategoryRepository.GetBySlotKey(SlotKey.Numpad4)!.Name);
         Assert.Null(services.CategoryRepository.GetBySlotKey(SlotKey.Numpad5));
         Assert.Contains("앱을 다시 시작", status);
@@ -288,7 +288,7 @@ public sealed class SettingsViewModelTests
 
         Assert.Equal(@"C:\backups\deck.zip", restoreUseCase.BackupZipPath);
         Assert.Equal(1, dialogService.ConfirmCount);
-        Assert.Equal(1, dialogService.InformationCount);
+        Assert.Equal(0, dialogService.InformationCount);
         Assert.Contains("safety.zip", status);
         Assert.Equal(string.Empty, viewModel.ErrorMessage);
     }
@@ -300,10 +300,10 @@ public sealed class SettingsViewModelTests
         var spotifyConnectionService = new StubSpotifyConnectionGatewayAdapter();
         var viewModel = CreateSettingsViewModel(services, spotifyConnectionService);
 
-        Assert.False(viewModel.IsSpotifyConnected);
-        Assert.True(viewModel.ShowSpotifyConnectButton);
-        Assert.False(viewModel.ShowSpotifyConnectionFields);
-        Assert.Equal("Spotify 연결되어 있지 않음", viewModel.SpotifyConnectionStatusText);
+        Assert.False(viewModel.Spotify.IsSpotifyConnected);
+        Assert.True(viewModel.Spotify.ShowSpotifyConnectButton);
+        Assert.False(viewModel.Spotify.ShowSpotifyConnectionFields);
+        Assert.Equal("Spotify 연결되어 있지 않음", viewModel.Spotify.SpotifyConnectionStatusText);
     }
 
     [Fact]
@@ -314,11 +314,11 @@ public sealed class SettingsViewModelTests
         var spotifyConnectionService = new StubSpotifyConnectionGatewayAdapter();
         var viewModel = CreateSettingsViewModel(services, spotifyConnectionService, urlLaunchService);
 
-        viewModel.ShowSpotifyConnectionFieldsCommand.Execute(null);
-        viewModel.OpenSpotifyDeveloperDashboardCommand.Execute(null);
+        viewModel.Spotify.ShowSpotifyConnectionFieldsActionCommand.Execute(null);
+        viewModel.Spotify.OpenSpotifyDeveloperDashboardCommand.Execute(null);
 
-        Assert.True(viewModel.ShowSpotifyConnectionFields);
-        Assert.False(viewModel.ShowSpotifyConnectButton);
+        Assert.True(viewModel.Spotify.ShowSpotifyConnectionFields);
+        Assert.False(viewModel.Spotify.ShowSpotifyConnectButton);
         Assert.Equal([spotifyConnectionService.DashboardUrl], urlLaunchService.Urls);
     }
 
@@ -335,7 +335,7 @@ public sealed class SettingsViewModelTests
             clipboardService: clipboard,
             showStatus: message => status = message);
 
-        viewModel.CopySpotifyRedirectUriCommand.Execute(null);
+        viewModel.Spotify.CopySpotifyRedirectUriCommand.Execute(null);
 
         Assert.Equal([spotifyConnectionService.RedirectUri], clipboard.SetTexts);
         Assert.Equal("Spotify Redirect URI를 복사했습니다.", status);
@@ -355,11 +355,11 @@ public sealed class SettingsViewModelTests
             clipboardService: clipboard,
             showStatus: statusMessages.Add);
 
-        viewModel.CopySpotifyAppNameExampleCommand.Execute(null);
-        viewModel.CopySpotifyAppDescriptionExampleCommand.Execute(null);
+        viewModel.Spotify.CopySpotifyAppNameExampleCommand.Execute(null);
+        viewModel.Spotify.CopySpotifyAppDescriptionExampleCommand.Execute(null);
 
         Assert.Equal(
-            [viewModel.SpotifyAppNameExample, viewModel.SpotifyAppDescriptionExample],
+            [viewModel.Spotify.SpotifyAppNameExample, viewModel.Spotify.SpotifyAppDescriptionExample],
             clipboard.SetTexts);
         Assert.Equal(
             ["Spotify App name 예시를 복사했습니다.", "Spotify App description 예시를 복사했습니다."],
@@ -373,7 +373,7 @@ public sealed class SettingsViewModelTests
         var services = CreateServices();
         var spotifyConnectionService = new StubSpotifyConnectionGatewayAdapter();
         var viewModel = CreateSettingsViewModel(services, spotifyConnectionService);
-        var command = Assert.IsAssignableFrom<IAsyncRelayCommand>(viewModel.StartSpotifyConnectionCommand);
+        var command = Assert.IsAssignableFrom<IAsyncRelayCommand>(viewModel.Spotify.StartSpotifyConnectionCommand);
 
         await command.ExecuteAsync(null);
 
@@ -391,15 +391,15 @@ public sealed class SettingsViewModelTests
             services,
             spotifyConnectionService,
             showStatus: message => status = message);
-        var command = Assert.IsAssignableFrom<IAsyncRelayCommand>(viewModel.StartSpotifyConnectionCommand);
-        viewModel.ShowSpotifyConnectionFieldsCommand.Execute(null);
-        viewModel.SpotifyClientIdInput = "client-id";
+        var command = Assert.IsAssignableFrom<IAsyncRelayCommand>(viewModel.Spotify.StartSpotifyConnectionCommand);
+        viewModel.Spotify.ShowSpotifyConnectionFieldsActionCommand.Execute(null);
+        viewModel.Spotify.SpotifyClientIdInput = "client-id";
 
         await command.ExecuteAsync(null);
 
         var settings = services.SettingsRepository.Load();
-        Assert.True(viewModel.IsSpotifyConnected);
-        Assert.False(viewModel.ShowSpotifyConnectionFields);
+        Assert.True(viewModel.Spotify.IsSpotifyConnected);
+        Assert.False(viewModel.Spotify.ShowSpotifyConnectionFields);
         Assert.Equal(["client-id"], spotifyConnectionService.ClientIds);
         Assert.Equal("client-id", settings.SpotifyClientId);
         Assert.Equal("Spotify 연결됨.", status);
@@ -423,11 +423,11 @@ public sealed class SettingsViewModelTests
             spotifyConnectionService,
             showStatus: message => status = message);
 
-        viewModel.DisconnectSpotifyCommand.Execute(null);
+        viewModel.Spotify.DisconnectSpotifyCommand.Execute(null);
 
         var reloaded = services.SettingsRepository.Load();
-        Assert.False(viewModel.IsSpotifyConnected);
-        Assert.Equal("Spotify 연결되어 있지 않음", viewModel.SpotifyConnectionStatusText);
+        Assert.False(viewModel.Spotify.IsSpotifyConnected);
+        Assert.Equal("Spotify 연결되어 있지 않음", viewModel.Spotify.SpotifyConnectionStatusText);
         Assert.Equal(string.Empty, reloaded.SpotifyClientId);
         Assert.Equal(string.Empty, reloaded.SpotifyAccessToken);
         Assert.Equal(string.Empty, reloaded.SpotifyRefreshToken);

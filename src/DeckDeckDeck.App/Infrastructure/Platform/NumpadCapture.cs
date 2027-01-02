@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using DeckDeckDeck.App.Models;
 using DeckDeckDeck.App.Native;
+using Microsoft.Win32;
 
 namespace DeckDeckDeck.App.Infrastructure.Platform;
 
@@ -10,6 +11,7 @@ public sealed class NumpadCapture : IDisposable
 {
     private const int HotkeyIdBase = 2000;
 
+    private readonly object _hookStateLock = new();
     private readonly HashSet<uint> _hookKeysDown = [];
     private readonly Dictionary<uint, SlotKey> _hookSlotsByVirtualKey = new();
     private readonly Dictionary<int, SlotKey> _hotkeysById = new();
@@ -23,6 +25,7 @@ public sealed class NumpadCapture : IDisposable
     private IntPtr _keyboardHookHandle;
     private HwndSource? _source;
     private IntPtr _windowHandle;
+    private bool _systemEventsSubscribed;
 
     public NumpadCapture()
         : this(
@@ -82,11 +85,13 @@ public sealed class NumpadCapture : IDisposable
         }
 
         StartKeyboardHook();
+        SubscribeSystemEvents();
         IsCapturing = _registeredIds.Count > 0 || _keyboardHookHandle != IntPtr.Zero;
     }
 
     public void Stop()
     {
+        UnsubscribeSystemEvents();
         IsCapturing = false;
         foreach (var id in _registeredIds)
         {
@@ -100,10 +105,72 @@ public sealed class NumpadCapture : IDisposable
         }
 
         _keyboardHookCallback = null;
-        _hookKeysDown.Clear();
+        lock (_hookStateLock)
+        {
+            _hookKeysDown.Clear();
+        }
+
         _hookSlotsByVirtualKey.Clear();
         _registeredIds.Clear();
         _hotkeysById.Clear();
+    }
+
+    private void SubscribeSystemEvents()
+    {
+        if (_systemEventsSubscribed)
+        {
+            return;
+        }
+
+        try
+        {
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            _systemEventsSubscribed = true;
+        }
+        catch
+        {
+        }
+    }
+
+    private void UnsubscribeSystemEvents()
+    {
+        if (!_systemEventsSubscribed)
+        {
+            return;
+        }
+
+        try
+        {
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _systemEventsSubscribed = false;
+        }
+    }
+
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        lock (_hookStateLock)
+        {
+            _hookKeysDown.Clear();
+        }
+    }
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode is PowerModes.Suspend or PowerModes.Resume)
+        {
+            lock (_hookStateLock)
+            {
+                _hookKeysDown.Clear();
+            }
+        }
     }
 
     public void Dispose()
@@ -162,21 +229,31 @@ public sealed class NumpadCapture : IDisposable
 
     private IntPtr KeyboardHookProc(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode < 0 || !IsCapturing)
+        try
         {
-            return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+            if (nCode < 0 || !IsCapturing)
+            {
+                return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+            }
+
+            var message = wParam.ToInt32();
+            var keyboardInput = Marshal.PtrToStructure<User32.KeyboardLowLevelHookStruct>(lParam);
+            if ((keyboardInput.Flags & Win32Constants.LlkHfInjected) != 0)
+            {
+                return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+            }
+
+            if (ProcessKeyboardEvent(message, keyboardInput.VirtualKeyCode))
+            {
+                return new IntPtr(1);
+            }
+        }
+        catch
+        {
+            // 저수준 훅 콜백에서 예외가 전파되면 훅 체인이 손상되거나 OS가 훅을 강제 해제하므로 반드시 다음 훅으로 넘긴다.
         }
 
-        var message = wParam.ToInt32();
-        var keyboardInput = Marshal.PtrToStructure<User32.KeyboardLowLevelHookStruct>(lParam);
-        if ((keyboardInput.Flags & Win32Constants.LlkHfInjected) != 0)
-        {
-            return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
-        }
-
-        return ProcessKeyboardEvent(message, keyboardInput.VirtualKeyCode)
-            ? new IntPtr(1)
-            : User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+        return User32.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
     }
 
     private bool ProcessKeyboardEvent(int message, uint virtualKey)
@@ -188,7 +265,10 @@ public sealed class NumpadCapture : IDisposable
 
         if (message is Win32Constants.WmKeyup or Win32Constants.WmSyskeyup)
         {
-            return _hookKeysDown.Remove(virtualKey);
+            lock (_hookStateLock)
+            {
+                return _hookKeysDown.Remove(virtualKey);
+            }
         }
 
         if (message is not (Win32Constants.WmKeydown or Win32Constants.WmSyskeydown)
@@ -197,7 +277,13 @@ public sealed class NumpadCapture : IDisposable
             return false;
         }
 
-        if (_hookKeysDown.Add(virtualKey))
+        bool shouldRaise;
+        lock (_hookStateLock)
+        {
+            shouldRaise = _hookKeysDown.Add(virtualKey);
+        }
+
+        if (shouldRaise)
         {
             SlotCaptured?.Invoke(this, new HotkeyPressedEventArgs(slotKey));
         }

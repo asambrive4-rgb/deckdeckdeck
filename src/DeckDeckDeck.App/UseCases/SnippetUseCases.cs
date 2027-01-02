@@ -282,6 +282,15 @@ public sealed class TransferSnippetUseCase
 
     private bool IsSelfOrDescendant(Guid sourceId, Guid candidateParentId)
     {
+        // 깊이별 N+1 DB 조회 대신 해당 카테고리 스니펫을 1회 로드해 메모리에서 부모 체인을 추적한다.
+        var source = _snippetRepository.GetById(sourceId);
+        if (source is null)
+        {
+            return false;
+        }
+
+        var parentById = _snippetRepository.GetAllByCategoryId(source.CategoryId)
+            .ToDictionary(item => item.Id, item => item.ParentSnippetId);
         var currentId = (Guid?)candidateParentId;
         var visited = new HashSet<Guid>();
         while (currentId.HasValue && visited.Add(currentId.Value))
@@ -291,7 +300,9 @@ public sealed class TransferSnippetUseCase
                 return true;
             }
 
-            currentId = _snippetRepository.GetById(currentId.Value)?.ParentSnippetId;
+            currentId = parentById.TryGetValue(currentId.Value, out var parentId)
+                ? parentId
+                : null;
         }
 
         return false;

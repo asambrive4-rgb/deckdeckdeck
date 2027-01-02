@@ -1,4 +1,5 @@
 // 역할: 뷰모델이 클린 아키텍처의 의존성 경계를 벗어나지 않는지 검증하는 단위 테스트 모음입니다.
+using DeckDeckDeck.App.Domain;
 using DeckDeckDeck.App.Models;
 using DeckDeckDeck.App.UseCases;
 using DeckDeckDeck.App.UseCases.Ports;
@@ -9,43 +10,30 @@ namespace DeckDeckDeck.App.Tests;
 public sealed class ViewModelBoundaryTests
 {
     [Fact]
-    public void PrepareSnippetActionUseCaseHidesBeforePasteOnlyWhenAutoHideIsEnabled()
+    public void ShouldHideBeforeExecuteHidesBeforePasteOnlyWhenAutoHideIsEnabled()
     {
-        var useCase = new PrepareSnippetActionUseCase();
-        var snippet = new Snippet { ActionType = SnippetActionType.PasteText };
-        var settings = new AppSettings { AutoHideAfterPaste = true };
-
-        var result = useCase.Execute(new PrepareSnippetActionRequest(snippet, settings));
-
-        Assert.True(result.ShouldHideBeforeExecute);
+        Assert.True(ExecutableActionTypeCatalog.ShouldHideBeforeExecute(
+            SnippetActionType.PasteText,
+            FileActionMode.Launch,
+            autoHideAfterPaste: true));
     }
 
     [Fact]
-    public void PrepareSnippetActionUseCaseDoesNotHideBeforeLaunchActions()
+    public void ShouldHideBeforeExecuteDoesNotHideBeforeLaunchActions()
     {
-        var useCase = new PrepareSnippetActionUseCase();
-        var snippet = new Snippet { ActionType = SnippetActionType.LaunchUrl };
-        var settings = new AppSettings { AutoHideAfterPaste = true };
-
-        var result = useCase.Execute(new PrepareSnippetActionRequest(snippet, settings));
-
-        Assert.False(result.ShouldHideBeforeExecute);
+        Assert.False(ExecutableActionTypeCatalog.ShouldHideBeforeExecute(
+            SnippetActionType.LaunchUrl,
+            FileActionMode.Launch,
+            autoHideAfterPaste: true));
     }
 
     [Fact]
-    public void PrepareSnippetActionUseCaseHidesBeforeFilePasteWhenAutoHideIsEnabled()
+    public void ShouldHideBeforeExecuteHidesBeforeFilePasteWhenAutoHideIsEnabled()
     {
-        var useCase = new PrepareSnippetActionUseCase();
-        var snippet = new Snippet
-        {
-            ActionType = SnippetActionType.LaunchFile,
-            FileActionMode = FileActionMode.Paste
-        };
-        var settings = new AppSettings { AutoHideAfterPaste = true };
-
-        var result = useCase.Execute(new PrepareSnippetActionRequest(snippet, settings));
-
-        Assert.True(result.ShouldHideBeforeExecute);
+        Assert.True(ExecutableActionTypeCatalog.ShouldHideBeforeExecute(
+            SnippetActionType.LaunchFile,
+            FileActionMode.Paste,
+            autoHideAfterPaste: true));
     }
 
     [Fact]
